@@ -672,6 +672,60 @@ inventing facts.
 
 
     # =========================================================
+    # DAY 49 - RETRY DELAY
+    # =========================================================
+
+    def get_retry_delay(self, attempt, error=None):
+        """Calculate a bounded retry delay using Retry-After or exponential backoff."""
+
+        max_delay = 10
+
+        # Prefer the provider's Retry-After header when an HTTP response exists.
+        response = getattr(error, "response", None)
+        headers = getattr(response, "headers", None) or {}
+
+        retry_after = None
+        try:
+            for header_name, header_value in headers.items():
+                if str(header_name).lower() == "retry-after":
+                    retry_after = header_value
+                    break
+        except (AttributeError, TypeError):
+            logger.warning("Gemini response headers could not be inspected.")
+
+        if retry_after is not None:
+            # Retry-After may be a delay in seconds or an HTTP-date.
+            try:
+                delay = float(retry_after)
+                if delay >= 0:
+                    return min(delay, max_delay)
+            except (TypeError, ValueError):
+                try:
+                    from datetime import datetime, timezone
+                    from email.utils import parsedate_to_datetime
+
+                    retry_time = parsedate_to_datetime(str(retry_after))
+                    if retry_time.tzinfo is None:
+                        retry_time = retry_time.replace(tzinfo=timezone.utc)
+
+                    delay = (
+                        retry_time - datetime.now(timezone.utc)
+                    ).total_seconds()
+
+                    return min(max(delay, 0), max_delay)
+
+                except (TypeError, ValueError, OverflowError):
+                    logger.warning(
+                        "Gemini returned an invalid Retry-After header; "
+                        "using exponential backoff."
+                    )
+
+        # Attempts 1 and 2 wait 1 and 2 seconds respectively.
+        delay = 2 ** (attempt - 1)
+        return min(delay, max_delay)
+
+
+    # =========================================================
     # GEMINI AI RESPONSE
     # =========================================================
 
@@ -741,7 +795,7 @@ inventing facts.
                 status_text = str(getattr(error, "status", "") or "").upper()
 
                 # Authentication and request configuration failures.
-                if status in {400, 401, 403, 404} or status_text in {
+                if status in permanent_statuses or status_text in {
                     "INVALID_ARGUMENT",
                     "UNAUTHENTICATED",
                     "PERMISSION_DENIED",
@@ -759,7 +813,7 @@ inventing facts.
                 # Retry only recognized temporary HTTP/API failures.
                 is_transient = (
                     isinstance(error, genai_errors.ServerError)
-                    or status in {429, 500, 502, 503, 504}
+                    or status in transient_statuses
                     or status_text in {
                         "RESOURCE_EXHAUSTED",
                         "UNAVAILABLE",
@@ -789,9 +843,12 @@ inventing facts.
                         status_code=503,
                     ) from None
 
-                delay_seconds = attempt
+                delay_seconds = self.get_retry_delay(
+                    attempt=attempt,
+                    error=error,
+                )
                 logger.warning(
-                    "Temporary Gemini failure; retrying in %d second(s) "
+                    "Temporary Gemini failure; retrying in %.2f second(s) "
                     "(attempt %d/%d).",
                     delay_seconds,
                     attempt,

@@ -454,3 +454,51 @@ def test_ai_response_rejects_whitespace_only_string(ai_service):
 
     assert error.value.status_code == 502
 
+# =========================================================
+# DAY 49 - EXPONENTIAL BACKOFF TESTS
+# =========================================================
+
+def test_retry_delay_uses_exponential_backoff(ai_service):
+    assert ai_service.get_retry_delay(1) == 1
+    assert ai_service.get_retry_delay(2) == 2
+    assert ai_service.get_retry_delay(3) == 4
+
+
+def test_retry_delay_respects_retry_after_header(ai_service):
+    error = Mock()
+    error.response = Mock()
+    error.response.headers = {"Retry-After": "5"}
+
+    assert ai_service.get_retry_delay(1, error) == 5
+
+
+def test_retry_delay_caps_retry_after_header(ai_service):
+    error = Mock()
+    error.response = Mock()
+    error.response.headers = {"Retry-After": "30"}
+
+    assert ai_service.get_retry_delay(1, error) == 10
+
+
+def test_retry_delay_handles_invalid_retry_after(ai_service):
+    error = Mock()
+    error.response = Mock()
+    error.response.headers = {"Retry-After": "invalid"}
+
+    assert ai_service.get_retry_delay(2, error) == 2
+
+
+def test_retry_delay_handles_missing_response(ai_service):
+    error = Mock()
+    error.response = None
+
+    assert ai_service.get_retry_delay(1, error) == 1
+
+
+def test_retry_delay_handles_case_insensitive_header(ai_service):
+    error = Mock()
+    error.response = Mock()
+    error.response.headers = {"retry-after": "3"}
+
+    assert ai_service.get_retry_delay(1, error) == 3
+
