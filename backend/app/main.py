@@ -10,10 +10,8 @@ from fastapi.responses import JSONResponse
 
 from app.config.settings import settings
 from app.core.exceptions import DatabaseException
-from app.core.request_context import (
-    request_id_context,
-    RequestIdLogFilter,
-)
+from app.core.logging_config import configure_logging
+from app.core.request_context import request_id_context
 from app.database import base
 from app.database.database import Base, engine
 
@@ -24,51 +22,10 @@ from app.api.memory import router as memory_router
 
 
 # --------------------------------------------------
-# LOGGING CONFIGURATION
+# CENTRALIZED LOGGING CONFIGURATION
 # --------------------------------------------------
 
-SUPPORTED_LOG_LEVELS = {
-    "DEBUG": logging.DEBUG,
-    "INFO": logging.INFO,
-    "WARNING": logging.WARNING,
-    "ERROR": logging.ERROR,
-    "CRITICAL": logging.CRITICAL,
-}
-
-LOG_LEVEL_NAME = str(
-    getattr(settings, "LOG_LEVEL", "INFO") or "INFO"
-).strip().upper()
-
-if LOG_LEVEL_NAME not in SUPPORTED_LOG_LEVELS:
-    raise ValueError(
-        f"Invalid LOG_LEVEL={LOG_LEVEL_NAME!r}. "
-        f"Choose one of: {', '.join(SUPPORTED_LOG_LEVELS)}."
-    )
-
-LOG_LEVEL = SUPPORTED_LOG_LEVELS[LOG_LEVEL_NAME]
-
-logging.basicConfig(
-    level=LOG_LEVEL,
-    format=(
-        "%(asctime)s | %(levelname)s | "
-        "%(name)s | request_id=%(request_id)s | %(message)s"
-    ),
-    force=True,
-)
-
-# Attach request ID context to all root logging handlers.
-request_id_filter = RequestIdLogFilter()
-
-for handler in logging.getLogger().handlers:
-    handler.addFilter(request_id_filter)
-
-# Keep routine SQLAlchemy query logs suppressed.
-logging.getLogger("sqlalchemy.engine").setLevel(
-    logging.WARNING
-)
-logging.getLogger("sqlalchemy.pool").setLevel(
-    logging.WARNING
-)
+configure_logging(settings.LOG_LEVEL)
 
 logger = logging.getLogger("miraidesk.api")
 
@@ -128,7 +85,6 @@ async def log_requests(request: Request, call_next):
 
     request_id = get_request_id(request)
 
-    # Set request ID for all logs generated during this request.
     request_token = request_id_context.set(request_id)
 
     try:
@@ -170,13 +126,11 @@ async def log_requests(request: Request, call_next):
             duration_ms,
         )
 
-        # Return the correlation ID to the client.
         response.headers["X-Request-ID"] = request_id
 
         return response
 
     finally:
-        # Prevent request IDs from leaking into other requests.
         request_id_context.reset(request_token)
 
 
