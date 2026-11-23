@@ -354,18 +354,63 @@ class AIService:
     ):
 
         # -----------------------------------------------------
-        # Favorite language
+        # GENERAL MEMORY QUESTIONS
+        # -----------------------------------------------------
+
+        general_memory_patterns = [
+            "what do you remember about me",
+            "what do you know about me",
+            "show my memories",
+            "show my saved memories",
+            "tell me about myself",
+            "list my memories",
+            "what have you remembered about me",
+        ]
+
+        if any(
+            pattern in message_lower
+            for pattern in general_memory_patterns
+        ):
+
+            if not memory_data:
+                return (
+                    "I don't have any saved memories about you yet. "
+                    "As we chat, I can remember useful details "
+                    "you share with me."
+                )
+
+            memory_labels = {
+                "favorite_language": "Favorite programming language",
+                "goal": "Goal",
+                "location": "Location",
+            }
+
+            memory_lines = []
+
+            for memory_type, content in memory_data.items():
+                label = memory_labels.get(
+                    memory_type,
+                    memory_type.replace("_", " ").title(),
+                )
+
+                memory_lines.append(
+                    f"- {label}: {content}"
+                )
+
+            return (
+                "Here's what I remember about you, Senpai:\n\n"
+                + "\n".join(memory_lines)
+            )
+
+        # -----------------------------------------------------
+        # FAVORITE LANGUAGE
         # -----------------------------------------------------
 
         if (
-            "favorite programming language"
-            in message_lower
-            or "favorite language"
-            in message_lower
-            or "preferred language"
-            in message_lower
-            or "language do i like"
-            in message_lower
+            "favorite programming language" in message_lower
+            or "favorite language" in message_lower
+            or "preferred language" in message_lower
+            or "language do i like" in message_lower
         ):
 
             if "favorite_language" in memory_data:
@@ -380,17 +425,14 @@ class AIService:
             )
 
         # -----------------------------------------------------
-        # Goal
+        # GOAL
         # -----------------------------------------------------
 
         if (
             "what is my goal" in message_lower
-            or "what am i trying to achieve"
-            in message_lower
-            or "what do i want to achieve"
-            in message_lower
-            or "what is my objective"
-            in message_lower
+            or "what am i trying to achieve" in message_lower
+            or "what do i want to achieve" in message_lower
+            or "what is my objective" in message_lower
         ):
 
             if "goal" in memory_data:
@@ -403,18 +445,15 @@ class AIService:
             )
 
         # -----------------------------------------------------
-        # Location
+        # LOCATION
         # -----------------------------------------------------
 
         if (
             "where do i live" in message_lower
             or "where i live" in message_lower
-            or "where am i living"
-            in message_lower
-            or "what is my location"
-            in message_lower
-            or "where is my home"
-            in message_lower
+            or "where am i living" in message_lower
+            or "what is my location" in message_lower
+            or "where is my home" in message_lower
         ):
 
             if "location" in memory_data:

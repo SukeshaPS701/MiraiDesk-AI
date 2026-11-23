@@ -1,3 +1,4 @@
+
 from sqlalchemy.orm import Session
 
 from app.models.memory import Memory
@@ -36,21 +37,18 @@ def create_memory(
         .first()
     )
 
-    # Update existing memory
     if existing_memory:
         existing_memory.content = content
 
         try:
             db.commit()
             db.refresh(existing_memory)
-
             return existing_memory
 
         except Exception:
             db.rollback()
             raise DatabaseException()
 
-    # Create new memory
     memory = Memory(
         user_id=user_id,
         memory_type=memory_type,
@@ -62,7 +60,6 @@ def create_memory(
     try:
         db.commit()
         db.refresh(memory)
-
         return memory
 
     except Exception:
@@ -144,6 +141,48 @@ def get_relevant_memory(
             Memory.created_at.desc()
         )
         .first()
+    )
+
+
+# =========================================================
+# GET MULTIPLE RELEVANT MEMORIES
+# =========================================================
+
+def get_relevant_memories(
+    db: Session,
+    user_id: int,
+    memory_type: str = None,
+    limit: int = 5
+):
+    """
+    Retrieve multiple memories belonging to a user.
+
+    If memory_type is provided, retrieve memories
+    from that category only.
+
+    Otherwise, retrieve the latest memories across
+    all categories.
+
+    User isolation is enforced in the database query.
+    """
+
+    if limit <= 0:
+        return []
+
+    query = db.query(Memory).filter(
+        Memory.user_id == user_id
+    )
+
+    if memory_type:
+        query = query.filter(
+            Memory.memory_type == memory_type
+        )
+
+    return (
+        query
+        .order_by(Memory.created_at.desc())
+        .limit(limit)
+        .all()
     )
 
 
@@ -258,8 +297,11 @@ def extract_memory_from_message(
     memory_type: str
 ):
     """
-    Extract the actual memory content from
-    the user's message.
+    Extract memory content from a user message.
+
+    Only the first sentence after the matching
+    memory phrase is stored to avoid capturing
+    unrelated follow-up sentences.
     """
 
     if (
@@ -271,8 +313,8 @@ def extract_memory_from_message(
 
     message_lower = message.lower().strip()
 
-    if memory_type == "favorite_language":
-        patterns = [
+    patterns_by_type = {
+        "favorite_language": [
             "my favorite programming language is",
             "my favorite language is",
             "my preferred programming language is",
@@ -292,26 +334,9 @@ def extract_memory_from_message(
             "i'm learning",
             "i am currently learning",
             "i'm currently learning",
-        ]
+        ],
 
-        for pattern in patterns:
-            if pattern in message_lower:
-                start = (
-                    message_lower.index(pattern)
-                    + len(pattern)
-                )
-
-                content = (
-                    message[start:]
-                    .strip()
-                    .rstrip(".!?")
-                )
-
-                if content:
-                    return content
-
-    if memory_type == "goal":
-        patterns = [
+        "goal": [
             "my goal is",
             "my objective is",
             "my aim is",
@@ -327,26 +352,9 @@ def extract_memory_from_message(
             "i plan to become",
             "i am pursuing a career as",
             "i'm pursuing a career as",
-        ]
+        ],
 
-        for pattern in patterns:
-            if pattern in message_lower:
-                start = (
-                    message_lower.index(pattern)
-                    + len(pattern)
-                )
-
-                content = (
-                    message[start:]
-                    .strip()
-                    .rstrip(".!?")
-                )
-
-                if content:
-                    return content
-
-    if memory_type == "location":
-        patterns = [
+        "location": [
             "i live in",
             "i am living in",
             "i'm living in",
@@ -357,23 +365,29 @@ def extract_memory_from_message(
             "i stay in",
             "i'm staying in",
             "i am staying in",
-        ]
+        ],
+    }
 
-        for pattern in patterns:
-            if pattern in message_lower:
-                start = (
-                    message_lower.index(pattern)
-                    + len(pattern)
-                )
+    patterns = patterns_by_type.get(memory_type, [])
 
-                content = (
-                    message[start:]
-                    .strip()
-                    .rstrip(".!?")
-                )
+    for pattern in patterns:
+        if pattern in message_lower:
 
-                if content:
-                    return content
+            start = (
+                message_lower.index(pattern)
+                + len(pattern)
+            )
+
+            content = message[start:].strip()
+
+            # Stop at the first sentence boundary.
+            for separator in [". ", "! ", "? ", "\n"]:
+                content = content.split(separator, 1)[0]
+
+            content = content.strip().rstrip(".!?")
+
+            if content:
+                return content
 
     return None
 
@@ -391,7 +405,6 @@ def process_memory(
     Process a user message for long-term memory.
 
     Steps:
-
     1. Detect memory type.
     2. Extract memory content.
     3. Create or update the memory.
@@ -464,6 +477,14 @@ def is_memory_question(
         "where am i living",
         "what is my location",
         "where is my home",
+
+        "what do you remember about me",
+        "what do you know about me",
+        "show my memories",
+        "show my saved memories",
+        "tell me about myself",
+        "list my memories",
+        "what have you remembered about me",
     ]
 
     return any(

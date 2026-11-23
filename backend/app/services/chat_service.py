@@ -14,7 +14,7 @@ from app.services.conversation_service import (
 from app.services.memory_service import (
     process_memory,
     get_memory_type_from_message,
-    get_relevant_memory,
+    get_relevant_memories,
     is_memory_question,
 )
 
@@ -65,18 +65,19 @@ class ChatService:
             if processed_memory:
                 memories = [processed_memory]
 
-        if memory_question:
+        else:
+            # Identify whether the user is asking about
+            # a specific memory category.
             memory_type = get_memory_type_from_message(message)
 
-            if memory_type:
-                relevant_memory = get_relevant_memory(
-                    db,
-                    user_id,
-                    memory_type,
-                )
-
-                if relevant_memory:
-                    memories = [relevant_memory]
+            # Retrieve multiple memories for general questions,
+            # or memories from a specific category.
+            memories = get_relevant_memories(
+                db=db,
+                user_id=user_id,
+                memory_type=memory_type,
+                limit=5,
+            )
 
         # Generate the AI response before saving either chat message.
         # If Gemini fails, no new chat messages have been added.
