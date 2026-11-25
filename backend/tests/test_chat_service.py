@@ -223,3 +223,96 @@ def test_chat_rejects_conversation_not_owned_by_user(
 
     add_message_mock.assert_not_called()
     db.commit.assert_not_called()
+
+@pytest.mark.parametrize(
+    ("message", "action"),
+    [
+        ("Change my goal to become an AI researcher.", "update"),
+        ("Forget my location.", "delete"),
+    ],
+)
+def test_memory_management_commands_are_handled_without_gemini(
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+    action: str,
+):
+    """Memory management commands should return direct confirmations."""
+
+    db = Mock()
+
+    user_message = Mock()
+    assistant_message = Mock()
+
+    monkeypatch.setattr(
+        chat_module,
+        "get_conversation",
+        Mock(return_value=Mock()),
+    )
+
+    monkeypatch.setattr(
+        chat_module,
+        "get_conversation_messages",
+        Mock(return_value=[]),
+    )
+
+    management_result = {
+        "handled": True,
+        "action": action,
+        "status": "success",
+        "response": "Your memory was updated successfully.",
+    }
+
+    management_mock = Mock(return_value=management_result)
+
+    monkeypatch.setattr(
+        chat_module,
+        "process_memory_management",
+        management_mock,
+        raising=False,
+    )
+
+    add_message_mock = Mock(
+        side_effect=[
+            user_message,
+            assistant_message,
+        ]
+    )
+
+    monkeypatch.setattr(
+        chat_module,
+        "add_message",
+        add_message_mock,
+    )
+
+    service = ChatService()
+
+    generate_response_mock = Mock(
+        return_value="This should not be used."
+    )
+
+    monkeypatch.setattr(
+        service.ai_service,
+        "generate_response",
+        generate_response_mock,
+    )
+
+    result = service.chat(
+        db=db,
+        conversation_id=13,
+        user_id=7,
+        message=message,
+    )
+
+    assert result["assistant_message"] is assistant_message
+
+    management_mock.assert_called_once_with(
+        db=db,
+        user_id=7,
+        message=message,
+    )
+
+    generate_response_mock.assert_not_called()
+
+    assert add_message_mock.call_count == 2
+    db.commit.assert_called_once()
+

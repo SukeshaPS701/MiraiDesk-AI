@@ -3,7 +3,7 @@ import logging
 
 from sqlalchemy.orm import Session
 
-from app.ai.service import AIService, AIServiceError
+from app.ai.service import AIService
 
 from app.services.conversation_service import (
     get_conversation,
@@ -16,6 +16,10 @@ from app.services.memory_service import (
     get_memory_type_from_message,
     get_relevant_memories,
     is_memory_question,
+)
+
+from app.services.memory_management_service import (
+    process_memory_management,
 )
 
 
@@ -51,41 +55,57 @@ class ChatService:
             conversation_id,
         )
 
-        # Process and retrieve memories.
-        memories = []
-        memory_question = is_memory_question(message)
+        # Check whether the message is a memory management command.
+        management_result = process_memory_management(
+            db=db,
+            user_id=user_id,
+            message=message,
+        )
 
-        if not memory_question:
-            processed_memory = process_memory(
-                db,
-                user_id,
-                message,
+        if management_result and management_result.get("handled"):
+            # Respond directly to memory management commands.
+            # Gemini is not needed for these operations.
+            ai_response = management_result.get(
+                "response",
+                "Your memory management request has been processed.",
             )
-
-            if processed_memory:
-                memories = [processed_memory]
 
         else:
-            # Identify whether the user is asking about
-            # a specific memory category.
-            memory_type = get_memory_type_from_message(message)
+            # Process and retrieve memories for normal chat messages.
+            memories = []
+            memory_question = is_memory_question(message)
 
-            # Retrieve multiple memories for general questions,
-            # or memories from a specific category.
-            memories = get_relevant_memories(
-                db=db,
-                user_id=user_id,
-                memory_type=memory_type,
-                limit=5,
+            if not memory_question:
+                processed_memory = process_memory(
+                    db,
+                    user_id,
+                    message,
+                )
+
+                if processed_memory:
+                    memories = [processed_memory]
+
+            else:
+                # Identify whether the user is asking about
+                # a specific memory category.
+                memory_type = get_memory_type_from_message(message)
+
+                # Retrieve multiple memories for general questions,
+                # or memories from a specific category.
+                memories = get_relevant_memories(
+                    db=db,
+                    user_id=user_id,
+                    memory_type=memory_type,
+                    limit=5,
+                )
+
+            # Generate the AI response before saving either chat message.
+            # If Gemini fails, no new chat messages have been added.
+            ai_response = self.ai_service.generate_response(
+                message,
+                history,
+                memories,
             )
-
-        # Generate the AI response before saving either chat message.
-        # If Gemini fails, no new chat messages have been added.
-        ai_response = self.ai_service.generate_response(
-            message,
-            history,
-            memories,
-        )
 
         # Save both messages in one database transaction.
         try:
