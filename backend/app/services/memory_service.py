@@ -371,6 +371,7 @@ def extract_memory_from_message(
     patterns = patterns_by_type.get(memory_type, [])
 
     for pattern in patterns:
+
         if pattern in message_lower:
 
             start = (
@@ -564,6 +565,57 @@ def delete_memory(
         db.commit()
 
         return memory
+
+    except Exception:
+        db.rollback()
+        raise DatabaseException()
+
+
+# =========================================================
+# DELETE ALL USER MEMORIES
+# =========================================================
+
+def delete_all_user_memories(
+    db: Session,
+    user_id: int,
+    commit: bool = True
+):
+    """
+    Delete all saved memories belonging to one user.
+
+    User isolation is enforced directly in the
+    database query.
+
+    Args:
+        db: Database session.
+        user_id: ID of the user whose memories are deleted.
+        commit: Whether to commit immediately.
+
+    Returns:
+        int: Number of deleted memories.
+
+    When commit=False, the caller controls the transaction.
+    This is required for atomic bulk deletion confirmation.
+    """
+
+    try:
+        query = db.query(Memory).filter(
+            Memory.user_id == user_id
+        )
+
+        deleted_count = query.count()
+
+        if deleted_count == 0:
+            return 0
+
+        query.delete(
+            synchronize_session=False
+        )
+
+        if commit:
+            db.commit()
+
+        return deleted_count
 
     except Exception:
         db.rollback()
