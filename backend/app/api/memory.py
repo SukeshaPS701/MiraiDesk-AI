@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
-
 from app.dependencies.auth import get_current_user
 from app.models.user import User
 
@@ -11,6 +11,7 @@ from app.schemas.memory import (
     APIResponse,
     MemoryCreate,
     MemoryResponse,
+    MemoryAuditLogResponse,
 )
 
 from app.services.memory_service import (
@@ -19,6 +20,10 @@ from app.services.memory_service import (
     get_memories_by_type,
     update_memory,
     delete_memory,
+)
+
+from app.services.memory_audit_service import (
+    get_user_memory_audit_logs,
 )
 
 
@@ -178,4 +183,31 @@ def delete_existing_memory(
     return APIResponse(
         success=True,
         data=deleted_memory
+    )
+
+
+# --------------------------------------------------
+# GET MEMORY AUDIT HISTORY
+# --------------------------------------------------
+
+@router.get(
+    "/audit-logs",
+    response_model=APIResponse[list[MemoryAuditLogResponse]]
+)
+def get_memory_audit_history(
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    audit_logs = get_user_memory_audit_logs(
+        db=db,
+        user_id=current_user.id,
+        skip=skip,
+        limit=limit
+    )
+
+    return APIResponse(
+        success=True,
+        data=audit_logs
     )

@@ -8,3 +8,4 @@ from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.memory import Memory
 from app.models.memory_deletion_request import MemoryDeletionRequest
+from app.models.memory_audit_log import MemoryAuditLog

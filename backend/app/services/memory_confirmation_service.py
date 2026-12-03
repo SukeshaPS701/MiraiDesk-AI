@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.models.memory_deletion_request import MemoryDeletionRequest
 from app.services.memory_service import delete_all_user_memories
+from app.services.memory_audit_service import create_memory_audit_log
 
 
 # =========================================================
@@ -13,8 +14,36 @@ from app.services.memory_service import delete_all_user_memories
 # =========================================================
 
 CONFIRMATION_EXPIRY_MINUTES = 5
-
 CONFIRMATION_PHRASE = "CONFIRM DELETE ALL"
+
+
+# =========================================================
+# BEST-EFFORT FAILURE AUDIT
+# =========================================================
+
+def _record_audit_best_effort(
+    db: Session,
+    user_id: int,
+    event_type: str,
+    status: str,
+    deleted_count: int = 0,
+):
+    """
+    Attempt to record an audit event without hiding
+    the original operation's exception.
+    """
+
+    try:
+        create_memory_audit_log(
+            db=db,
+            user_id=user_id,
+            event_type=event_type,
+            status=status,
+            deleted_count=deleted_count,
+            commit=True,
+        )
+    except Exception:
+        db.rollback()
 
 
 # =========================================================
@@ -28,11 +57,11 @@ def create_memory_deletion_request(
     """
     Create a user-specific, single-use confirmation request.
 
-    Any previous unused requests for this user are invalidated.
+    Previous unused requests are invalidated.
+    Request creation and its audit event share one transaction.
     """
 
     try:
-        # Invalidate previous pending requests.
         (
             db.query(MemoryDeletionRequest)
             .filter(
@@ -45,13 +74,11 @@ def create_memory_deletion_request(
             )
         )
 
-        token = secrets.token_urlsafe(32)
-
         now = datetime.utcnow()
 
         request = MemoryDeletionRequest(
             user_id=user_id,
-            confirmation_token=token,
+            confirmation_token=secrets.token_urlsafe(32),
             created_at=now,
             expires_at=now + timedelta(
                 minutes=CONFIRMATION_EXPIRY_MINUTES
@@ -61,6 +88,14 @@ def create_memory_deletion_request(
 
         db.add(request)
 
+        create_memory_audit_log(
+            db=db,
+            user_id=user_id,
+            event_type="deletion_requested",
+            status="success",
+            commit=False,
+        )
+
         db.commit()
         db.refresh(request)
 
@@ -68,6 +103,14 @@ def create_memory_deletion_request(
 
     except Exception:
         db.rollback()
+
+        _record_audit_best_effort(
+            db=db,
+            user_id=user_id,
+            event_type="deletion_failed",
+            status="failed",
+        )
+
         raise
 
 
@@ -85,15 +128,8 @@ def confirm_memory_deletion(
     Validate a pending confirmation and delete only
     the current user's memories.
 
-    Security checks:
-    1. Exact confirmation phrase.
-    2. Valid confirmation token.
-    3. User ownership.
-    4. Expiration.
-    5. Single-use confirmation.
-
-    Memory deletion and confirmation usage are committed
-    together in one database transaction.
+    Memory deletion, confirmation consumption, and
+    successful audit logging share one transaction.
     """
 
     # -----------------------------------------------------
@@ -101,6 +137,13 @@ def confirm_memory_deletion(
     # -----------------------------------------------------
 
     if confirmation_phrase != CONFIRMATION_PHRASE:
+        create_memory_audit_log(
+            db=db,
+            user_id=user_id,
+            event_type="confirmation_rejected",
+            status="failed",
+        )
+
         return {
             "success": False,
             "status": "invalid_confirmation",
@@ -116,6 +159,13 @@ def confirm_memory_deletion(
     # -----------------------------------------------------
 
     if not confirmation_token:
+        create_memory_audit_log(
+            db=db,
+            user_id=user_id,
+            event_type="confirmation_rejected",
+            status="failed",
+        )
+
         return {
             "success": False,
             "status": "invalid_confirmation",
@@ -150,6 +200,13 @@ def confirm_memory_deletion(
         # -------------------------------------------------
 
         if not request:
+            create_memory_audit_log(
+                db=db,
+                user_id=user_id,
+                event_type="confirmation_rejected",
+                status="failed",
+            )
+
             return {
                 "success": False,
                 "status": "not_found",
@@ -167,8 +224,14 @@ def confirm_memory_deletion(
         if request.expires_at <= now:
             request.is_used = True
 
-            # Expired requests are consumed without
-            # deleting any memories.
+            create_memory_audit_log(
+                db=db,
+                user_id=user_id,
+                event_type="confirmation_expired",
+                status="expired",
+                commit=False,
+            )
+
             db.commit()
 
             return {
@@ -199,7 +262,20 @@ def confirm_memory_deletion(
         request.is_used = True
 
         # -------------------------------------------------
-        # COMMIT BOTH OPERATIONS TOGETHER
+        # CREATE SUCCESS AUDIT EVENT
+        # -------------------------------------------------
+
+        create_memory_audit_log(
+            db=db,
+            user_id=user_id,
+            event_type="memories_deleted",
+            status="success",
+            deleted_count=deleted_count,
+            commit=False,
+        )
+
+        # -------------------------------------------------
+        # COMMIT ALL OPERATIONS TOGETHER
         # -------------------------------------------------
 
         db.commit()
@@ -215,8 +291,15 @@ def confirm_memory_deletion(
         }
 
     except Exception:
-        # If anything fails, undo both operations.
         db.rollback()
+
+        _record_audit_best_effort(
+            db=db,
+            user_id=user_id,
+            event_type="deletion_failed",
+            status="failed",
+        )
+
         raise
 
 
@@ -231,9 +314,6 @@ def get_pending_memory_deletion_request(
     """
     Retrieve the latest unused deletion request
     belonging to the specified user.
-
-    Expired requests are intentionally included so
-    the confirmation service can handle expiration.
     """
 
     return (

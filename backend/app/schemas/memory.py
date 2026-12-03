@@ -1,7 +1,7 @@
 from typing import Generic, TypeVar
 
 from pydantic import BaseModel, Field, field_validator
-
+from datetime import datetime
 
 T = TypeVar("T")
 
@@ -38,6 +38,15 @@ class MemoryResponse(BaseModel):
     user_id: int
     memory_type: str
     content: str
+
+    class Config:
+        from_attributes = True
+class MemoryAuditLogResponse(BaseModel):
+    id: int
+    event_type: str
+    status: str
+    deleted_count: int
+    created_at: datetime
 
     class Config:
         from_attributes = True
