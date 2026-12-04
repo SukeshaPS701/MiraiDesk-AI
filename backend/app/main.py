@@ -19,6 +19,7 @@ from app.api.auth import router as auth_router
 from app.api.conversations import router as conversations_router
 from app.api.chat import router as chat_router
 from app.api.memory import router as memory_router
+from fastapi.middleware.cors import CORSMiddleware
 
 
 # --------------------------------------------------
@@ -71,7 +72,19 @@ app = FastAPI(
         "persistAuthorization": True
     },
 )
+# --------------------------------------------------
+# CORS CONFIGURATION
+# --------------------------------------------------
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # --------------------------------------------------
 # API REQUEST LOGGING MIDDLEWARE
