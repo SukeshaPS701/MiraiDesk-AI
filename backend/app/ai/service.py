@@ -5,6 +5,14 @@ import time
 from dotenv import load_dotenv
 from google import genai
 
+from app.services.context_optimizer import ContextOptimizer
+from app.services.response_quality_evaluator import (
+    ResponseQualityEvaluator,
+)
+from app.services.response_relevance_evaluator import (
+    ResponseRelevanceEvaluator,
+)
+
 load_dotenv()
 
 logger = logging.getLogger(__name__)
@@ -79,6 +87,16 @@ class AIService:
                     f"Error: {error}"
                 )
 
+        # Day 65: semantic selection of historical conversation context.
+        # Reuses this Gemini client for embeddings.
+        self.context_optimizer = ContextOptimizer()
+
+        # Day 66: evaluate structural response quality.
+        self.response_quality_evaluator = ResponseQualityEvaluator()
+
+        # Day 67: evaluate semantic relevance of Gemini responses.
+        self.response_relevance_evaluator = ResponseRelevanceEvaluator()
+
     # =========================================================
     # MAIN RESPONSE
     # =========================================================
@@ -87,7 +105,8 @@ class AIService:
         self,
         message: str,
         conversation_history=None,
-        memories=None
+        memories=None,
+        conversation_summary=None,
     ) -> str:
 
         if not message or not message.strip():
@@ -183,10 +202,23 @@ class AIService:
         # GEMINI AI
         # -----------------------------------------------------
 
-        ai_response = self.generate_ai_response(
+        # -----------------------------------------------------
+        # DAY 65 - SEMANTIC CONVERSATION CONTEXT OPTIMIZATION
+        # -----------------------------------------------------
+
+        # Preserve the latest 12 messages and select up to 4 relevant
+        # older messages. If embeddings fail, fall back to the latest 12.
+        optimized_history = self.context_optimizer.optimize(
             message=message,
             history_data=history_data,
-            memory_data=memory_data
+            ai_client=self.client,
+        )
+
+        ai_response = self.generate_ai_response(
+            message=message,
+            history_data=optimized_history,
+            memory_data=memory_data,
+            conversation_summary=conversation_summary,
         )
 
         if ai_response:
@@ -246,6 +278,47 @@ class AIService:
         message,
         message_lower
     ):
+        """Detect clear memory statements, never questions or requests."""
+
+        if not isinstance(message, str) or not isinstance(message_lower, str):
+            return None
+
+        cleaned_message = message.strip()
+        cleaned_lower = message_lower.strip()
+
+        if not cleaned_message:
+            return None
+
+        # A question or advice request must never be interpreted as a
+        # statement that should be remembered. This prevents phrases such
+        # as "what I want to achieve" from triggering goal detection.
+        question_prefixes = (
+            "what ",
+            "which ",
+            "who ",
+            "where ",
+            "when ",
+            "why ",
+            "how ",
+            "can you ",
+            "could you ",
+            "would you ",
+            "should i ",
+            "do you ",
+            "does ",
+            "is there ",
+            "are there ",
+            "tell me ",
+            "suggest ",
+            "recommend ",
+            "explain ",
+        )
+
+        if "?" in cleaned_message:
+            return None
+
+        if cleaned_lower.startswith(question_prefixes):
+            return None
 
         # -----------------------------------------------------
         # Favorite language
@@ -258,19 +331,9 @@ class AIService:
         ]
 
         for pattern in language_patterns:
-
-            if pattern in message_lower:
-
-                start = (
-                    message_lower.index(pattern)
-                    + len(pattern)
-                )
-
-                language = (
-                    message[start:]
-                    .strip()
-                    .rstrip(".")
-                )
+            if pattern in cleaned_lower:
+                start = cleaned_lower.index(pattern) + len(pattern)
+                language = cleaned_message[start:].strip().rstrip(".! ")
 
                 if language:
                     return (
@@ -290,19 +353,9 @@ class AIService:
         ]
 
         for pattern in goal_patterns:
-
-            if pattern in message_lower:
-
-                start = (
-                    message_lower.index(pattern)
-                    + len(pattern)
-                )
-
-                goal = (
-                    message[start:]
-                    .strip()
-                    .rstrip(".")
-                )
+            if pattern in cleaned_lower:
+                start = cleaned_lower.index(pattern) + len(pattern)
+                goal = cleaned_message[start:].strip().rstrip(".! ")
 
                 if goal:
                     return (
@@ -321,19 +374,9 @@ class AIService:
         ]
 
         for pattern in location_patterns:
-
-            if pattern in message_lower:
-
-                start = (
-                    message_lower.index(pattern)
-                    + len(pattern)
-                )
-
-                location = (
-                    message[start:]
-                    .strip()
-                    .rstrip(".")
-                )
+            if pattern in cleaned_lower:
+                start = cleaned_lower.index(pattern) + len(pattern)
+                location = cleaned_message[start:].strip().rstrip(".! ")
 
                 if location:
                     return (
@@ -477,87 +520,14 @@ class AIService:
         message_lower,
         recent_user_messages
     ):
+        """
+        Do not generate hardcoded follow-up answers.
 
-        if not recent_user_messages:
-            return None
-
-        # -----------------------------------------------------
-        # Favorite language follow-up
-        # -----------------------------------------------------
-
-        is_language_follow_up = (
-            "why is it popular" in message_lower
-            or "why is it so popular"
-            in message_lower
-            or "why is that popular"
-            in message_lower
-        )
-
-        # -----------------------------------------------------
-        # Goal follow-up
-        # -----------------------------------------------------
-
-        is_goal_follow_up = (
-            "what should i learn first"
-            in message_lower
-            or "what should i start with"
-            in message_lower
-            or "where should i start"
-            in message_lower
-        )
-
-        # -----------------------------------------------------
-        # Check recent messages
-        # -----------------------------------------------------
-
-        for recent_message in recent_user_messages:
-
-            recent_lower = recent_message.lower()
-
-            # -------------------------------------------------
-            # Favorite language context
-            # -------------------------------------------------
-
-            if is_language_follow_up:
-
-                if (
-                    "favorite programming language is"
-                    in recent_lower
-                    or "favorite language is"
-                    in recent_lower
-                    or "preferred language is"
-                    in recent_lower
-                ):
-                    return (
-                        "It's popular because it is easy "
-                        "to learn, has a large ecosystem, "
-                        "and is widely used for web "
-                        "development, automation, data "
-                        "science, and AI."
-                    )
-
-            # -------------------------------------------------
-            # Goal context
-            # -------------------------------------------------
-
-            if is_goal_follow_up:
-
-                if (
-                    "my goal is" in recent_lower
-                    or "my objective is"
-                    in recent_lower
-                    or "i want to achieve"
-                    in recent_lower
-                ):
-                    return (
-                        "Since your goal is related to "
-                        "becoming an AI engineer, a good "
-                        "starting point is Python, followed "
-                        "by mathematics, data structures, "
-                        "machine learning, and practical "
-                        "AI projects. 🚀"
-                    )
-
+        Follow-up meaning depends on the complete sequence of user
+        and assistant messages, not only the most recent user message.
+        Returning None allows Gemini to resolve references using the
+        full conversation history assembled in build_ai_prompt().
+        """
         return None
 
     # =========================================================
@@ -609,7 +579,7 @@ class AIService:
             )
 
         return None
-    
+
     # =========================================================
     # AI CONTEXT PREPARATION
     # =========================================================
@@ -620,17 +590,50 @@ class AIService:
         return """
 You are MiraiDesk-AI, a helpful AI desktop assistant.
 
-Be friendly, accurate, and concise.
-The user may be addressed as Senpai.
-Use the supplied conversation history and long-term
-memory when relevant.
-Do not claim that you remember information unless
-it is actually present in the supplied context.
-Answer general knowledge questions normally.
-For programming questions, provide practical and
-correct explanations and code when appropriate.
-If you are uncertain, clearly say so rather than
-inventing facts.
+GENERAL BEHAVIOUR
+- Be friendly, accurate, clear, and concise.
+- The user may be addressed as Senpai.
+- Answer the user's current request directly.
+- For programming questions, provide practical explanations
+  and correct code when appropriate.
+- If uncertain, say so instead of inventing facts.
+
+CONVERSATION CONTEXT AND FOLLOW-UP UNDERSTANDING
+- Treat the supplied recent conversation as the authoritative
+  context for the current conversation.
+- Read the recent conversation in chronological order.
+- Resolve references such as "it", "that", "this", "they",
+  "the first one", "the second option", and "what about that"
+  using the relevant earlier user and assistant messages.
+- For follow-up questions, continue the most relevant active
+  topic instead of treating the message as an unrelated question.
+- Use the assistant's previous answer as context too, including
+  lists, recommendations, steps, and options it presented.
+- If the user asks "which one", identify the options previously
+  discussed before recommending one.
+- If the user asks "what should I do next", continue from the
+  steps or plan already discussed.
+- Do not assume every new message is a follow-up. If it clearly
+  introduces a different topic, answer the new topic directly.
+- Do not force old conversation details into an unrelated topic.
+- If a reference is genuinely ambiguous and the conversation
+  does not provide enough information, ask one brief clarifying
+  question rather than guessing.
+
+LONG-TERM MEMORY
+- Use supplied long-term user memory only when relevant to
+  the current request.
+- Recent conversation context and long-term memory are different:
+  use conversation history to understand what is being discussed,
+  and use long-term memory for stable user details when relevant.
+- Do not claim to remember information unless it is present
+  in the supplied context.
+- Do not let an unrelated saved memory override the current
+  conversation or the user's latest clarification.
+
+GENERAL KNOWLEDGE
+- Answer general knowledge questions normally.
+- Do not personalize unrelated questions using personal memories.
 """
 
     def build_memory_context(self, memory_data):
@@ -647,18 +650,36 @@ inventing facts.
         return memory_context
 
     def build_conversation_context(self, history_data):
-        """Format the latest ten conversation messages."""
+        """
+        Format optimizer-selected messages in chronological order.
+
+        ContextOptimizer already preserves the latest 12 messages and
+        appends up to 4 relevant older messages. Do not truncate the
+        selected history here, or those older messages would be lost.
+        """
 
         conversation_context = ""
 
-        for item in history_data[-10:]:
-            role = item.get("role", "user")
-            content = item.get("content", "")
-            conversation_context += f"{role}: {content}\n"
+        for index, item in enumerate(history_data, start=1):
+            role = str(item.get("role", "user")).upper()
+            content = str(item.get("content", "")).strip()
+
+            if not content:
+                continue
+
+            conversation_context += (
+                f"[Message {index}] {role}: {content}\n"
+            )
 
         return conversation_context
 
-    def build_ai_prompt(self, message, history_data, memory_data):
+    def build_ai_prompt(
+        self,
+        message,
+        history_data,
+        memory_data,
+        conversation_summary=None,
+    ):
         """Build the complete prompt sent to Gemini."""
 
         instructions = self.get_system_instructions()
@@ -671,9 +692,24 @@ inventing facts.
             history_data
         )
 
+        summary_context = ""
+
+        if conversation_summary and conversation_summary.strip():
+            summary_context = (
+                "\n\nEARLIER CONVERSATION SUMMARY:\n"
+                "This is a summary of older messages from this "
+                "same conversation. Use it when relevant to "
+                "understand references and maintain continuity. "
+                "Recent messages take priority if details conflict. "
+                "Do not invent exact wording or details missing "
+                "from the summary.\n\n"
+                f"{conversation_summary.strip()}"
+            )
+
         return (
             instructions
             + memory_context
+            + summary_context
             + "\n\nRECENT CONVERSATION:\n"
             + conversation_context
             + "\n\nCURRENT USER MESSAGE:\n"
@@ -686,7 +722,7 @@ inventing facts.
     # =========================================================
 
     def validate_ai_response(self, response):
-        """Validate and clean AI-generated response text."""
+        """Validate, evaluate, and clean AI-generated response text."""
 
         if not isinstance(response, str):
             logger.warning(
@@ -707,7 +743,175 @@ inventing facts.
                 status_code=502,
             )
 
+        # Day 66: structural quality evaluation.
+        # Repetition warnings are logged but do not reject usable text.
+        try:
+            quality_report = self.response_quality_evaluator.evaluate(
+                cleaned_response
+            )
+
+            logger.info(
+                "Response quality evaluated: score=%s issues=%s "
+                "characters=%s repeated_lines=%s",
+                quality_report.get("score"),
+                quality_report.get("issues"),
+                quality_report.get("character_count"),
+                quality_report.get("repeated_line_count"),
+            )
+
+        except Exception:
+            # Evaluation must never prevent an otherwise valid response
+            # from being returned to the user.
+            logger.exception(
+                "Response quality evaluation failed; "
+                "returning the validated response."
+            )
+
         return cleaned_response
+
+
+    # =========================================================
+    # DAY 68 - ONE-SHOT RESPONSE REFINEMENT
+    # =========================================================
+
+    def refine_response_once(
+        self,
+        message,
+        original_response,
+        original_relevance_report,
+        input_text,
+    ):
+        """Try one improved candidate and fail safely to the original.
+
+        A candidate is accepted only when:
+        - the original relevance report is valid and contains a numeric score;
+        - the candidate is a valid non-empty response;
+        - candidate semantic relevance improves by at least 0.10; and
+        - the candidate's structural quality score is not lower.
+
+        Semantic similarity is only a heuristic. It does not establish
+        factual correctness, so the original remains the fallback whenever
+        an evaluation is missing, inconclusive, or fails.
+        """
+
+        original_score = original_relevance_report.get("score")
+        if not isinstance(original_score, (int, float)):
+            logger.warning(
+                "Day 68 refinement skipped: original relevance score is unavailable."
+            )
+            return original_response
+
+        # Keep this feature opt-in initially to control extra Gemini usage.
+        enabled = os.getenv(
+            "MIRAIDESK_ENABLE_RESPONSE_REFINEMENT", "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}
+
+        if not enabled:
+            logger.info(
+                "Day 68 refinement is disabled; returning original response. "
+                "Set MIRAIDESK_ENABLE_RESPONSE_REFINEMENT=true to enable one-shot refinement."
+            )
+            return original_response
+
+        try:
+            refinement_prompt = (
+                input_text
+                + "\n\nRESPONSE REFINEMENT TASK:\n"
+                + "The draft answer below may not fully address the current user request.\n"
+                + "Rewrite it so it directly and completely answers the current user message.\n"
+                + "Use the supplied conversation context when relevant.\n"
+                + "Preserve correct useful details, remove irrelevant material, and avoid unsupported claims.\n"
+                + "Do not mention this refinement process. Return only the improved answer.\n\n"
+                + "DRAFT ANSWER:\n"
+                + original_response
+            )
+
+            logger.info(
+                "Day 68: requesting one response refinement candidate."
+            )
+
+            # Exactly one additional generation call; no retry loop here.
+            candidate_result = self.client.models.generate_content(
+                model=self.model,
+                contents=refinement_prompt,
+            )
+            candidate = self.validate_ai_response(
+                getattr(candidate_result, "text", None)
+            )
+
+            candidate_relevance = self.response_relevance_evaluator.evaluate(
+                question=message,
+                response=candidate,
+                ai_client=self.client,
+            )
+
+            if not candidate_relevance.get("valid"):
+                logger.warning(
+                    "Day 68 candidate relevance evaluation inconclusive; "
+                    "keeping original response. issues=%s",
+                    candidate_relevance.get("issues"),
+                )
+                return original_response
+
+            candidate_score = candidate_relevance.get("score")
+            if not isinstance(candidate_score, (int, float)):
+                logger.warning(
+                    "Day 68 candidate has no numeric relevance score; "
+                    "keeping original response."
+                )
+                return original_response
+
+            # Compare structural quality independently of semantic relevance.
+            original_quality = self.response_quality_evaluator.evaluate(
+                original_response
+            )
+            candidate_quality = self.response_quality_evaluator.evaluate(
+                candidate
+            )
+            original_quality_score = original_quality.get("score")
+            candidate_quality_score = candidate_quality.get("score")
+
+            if not isinstance(original_quality_score, (int, float)) or not isinstance(
+                candidate_quality_score, (int, float)
+            ):
+                logger.warning(
+                    "Day 68 quality comparison unavailable; keeping original response."
+                )
+                return original_response
+
+            relevance_gain = candidate_score - original_score
+            quality_not_worse = candidate_quality_score >= original_quality_score
+            meaningful_gain = relevance_gain >= 0.10
+
+            logger.info(
+                "Day 68 candidate comparison: original_relevance=%.4f "
+                "candidate_relevance=%.4f relevance_gain=%.4f "
+                "original_quality=%s candidate_quality=%s",
+                original_score,
+                candidate_score,
+                relevance_gain,
+                original_quality_score,
+                candidate_quality_score,
+            )
+
+            if meaningful_gain and quality_not_worse:
+                logger.info(
+                    "Day 68 refinement accepted: candidate passed relevance "
+                    "improvement and structural quality checks."
+                )
+                return candidate
+
+            logger.info(
+                "Day 68 refinement rejected: candidate did not meet both "
+                "conservative comparison checks; keeping original response."
+            )
+            return original_response
+
+        except Exception:
+            logger.exception(
+                "Day 68 one-shot refinement failed; keeping original response."
+            )
+            return original_response
 
 
     # =========================================================
@@ -772,7 +976,8 @@ inventing facts.
         self,
         message,
         history_data,
-        memory_data
+        memory_data,
+        conversation_summary=None,
     ):
         if not self.api_key or not self.api_key.strip():
             logger.error("Gemini API key is missing.")
@@ -792,6 +997,7 @@ inventing facts.
             message=message,
             history_data=history_data,
             memory_data=memory_data,
+            conversation_summary=conversation_summary,
         )
 
         max_attempts = 3
@@ -814,6 +1020,49 @@ inventing facts.
 
                 answer = self.validate_ai_response(response.text)
                 logger.info("Gemini response validated successfully.")
+
+                # Day 67: evaluate semantic relevance of the original answer.
+                # Day 68: optionally try exactly one conservative refinement
+                # when the relevance evaluator reports a valid low score.
+                try:
+                    relevance_report = (
+                        self.response_relevance_evaluator.evaluate(
+                            question=message,
+                            response=answer,
+                            ai_client=self.client,
+                        )
+                    )
+
+                    if relevance_report.get("valid"):
+                        logger.info(
+                            "Response relevance evaluated: "
+                            "score=%s raw_similarity=%s "
+                            "relevant=%s threshold=%s issues=%s",
+                            relevance_report.get("score"),
+                            relevance_report.get("raw_similarity"),
+                            relevance_report.get("relevant"),
+                            relevance_report.get("threshold"),
+                            relevance_report.get("issues"),
+                        )
+
+                        if relevance_report.get("relevant") is False:
+                            answer = self.refine_response_once(
+                                message=message,
+                                original_response=answer,
+                                original_relevance_report=relevance_report,
+                                input_text=input_text,
+                            )
+                    else:
+                        logger.warning(
+                            "Response relevance evaluation inconclusive: %s",
+                            relevance_report.get("issues"),
+                        )
+                except Exception:
+                    logger.exception(
+                        "Response relevance/refinement failed; "
+                        "returning the validated original response unchanged."
+                    )
+
                 return answer
 
             except AIServiceError:

@@ -7,19 +7,28 @@ import uuid
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.config.settings import settings
 from app.core.exceptions import DatabaseException
 from app.core.logging_config import configure_logging
 from app.core.request_context import request_id_context
+
 from app.database import base
 from app.database.database import Base, engine
+
+# --------------------------------------------------
+# API ROUTERS
+# --------------------------------------------------
 
 from app.api.auth import router as auth_router
 from app.api.conversations import router as conversations_router
 from app.api.chat import router as chat_router
 from app.api.memory import router as memory_router
-from fastapi.middleware.cors import CORSMiddleware
+from app.api.feedback import router as feedback_router
+from app.api.conversation_search import (
+    router as conversation_search_router,
+)
 
 
 # --------------------------------------------------
@@ -58,6 +67,15 @@ def get_request_id(request: Request) -> str:
 # CREATE DATABASE TABLES
 # --------------------------------------------------
 
+# Importing app.database.base loads all registered models,
+# including the ResponseFeedback model.
+#
+# Base is imported from app.database.database, which is
+# the metadata registry used by the existing models.
+#
+# Day 71 conversation search does not introduce
+# any new database tables.
+
 Base.metadata.create_all(bind=engine)
 
 
@@ -72,6 +90,8 @@ app = FastAPI(
         "persistAuthorization": True
     },
 )
+
+
 # --------------------------------------------------
 # CORS CONFIGURATION
 # --------------------------------------------------
@@ -86,6 +106,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 # --------------------------------------------------
 # API REQUEST LOGGING MIDDLEWARE
 # --------------------------------------------------
@@ -93,6 +114,7 @@ app.add_middleware(
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
     start_time = time.perf_counter()
+
     method = request.method
     path = request.url.path
 
@@ -125,8 +147,10 @@ async def log_requests(request: Request, call_next):
 
         if response.status_code >= 500:
             log_method = logger.error
+
         elif response.status_code >= 400:
             log_method = logger.warning
+
         else:
             log_method = logger.info
 
@@ -219,6 +243,10 @@ app.include_router(auth_router)
 app.include_router(conversations_router)
 app.include_router(chat_router)
 app.include_router(memory_router)
+app.include_router(feedback_router)
+
+# DAY 71 - INTELLIGENT CONVERSATION SEARCH
+app.include_router(conversation_search_router)
 
 
 # --------------------------------------------------

@@ -15,6 +15,10 @@ def ai_service():
     return service
 
 
+# =========================================================
+# BASIC AI SERVICE TESTS
+# =========================================================
+
 def test_empty_message_returns_validation_response(ai_service):
     result = ai_service.generate_response("   ")
 
@@ -108,7 +112,8 @@ def test_gemini_missing_api_key_raises_service_error(ai_service):
 
     assert error.value.status_code == 503
     assert str(error.value) == "AI service is not configured."
-    
+
+
 def test_recent_user_messages_returns_latest_user_messages(ai_service):
     history = [
         {"role": "user", "content": "First question"},
@@ -148,9 +153,9 @@ def test_system_instructions_are_returned():
     instructions = service.get_system_instructions()
 
     assert "MiraiDesk-AI" in instructions
-    assert "friendly, accurate, and concise" in instructions
-    assert "conversation history" in instructions
-    assert "If you are uncertain" in instructions
+    assert "Be friendly, accurate, clear, and concise." in instructions
+    assert "CONVERSATION CONTEXT AND FOLLOW-UP UNDERSTANDING" in instructions
+    assert "If uncertain, say so instead of inventing facts." in instructions
 
 
 def test_memory_context_is_formatted():
@@ -176,8 +181,7 @@ def test_memory_context_handles_empty_data():
     assert context == ""
 
 
-
-def test_conversation_context_uses_latest_ten_messages():
+def test_conversation_context_preserves_supplied_messages():
     service = AIService()
 
     history_data = [
@@ -187,11 +191,13 @@ def test_conversation_context_uses_latest_ten_messages():
 
     context = service.build_conversation_context(history_data)
 
-    assert "user: Message 0\n" not in context
-    assert "user: Message 1\n" not in context
-    assert "user: Message 2\n" in context
-    assert "user: Message 11\n" in context
-
+    # Day 65 optimizer controls message selection.
+    # The context builder must preserve the supplied messages.
+    assert "Message 0" in context
+    assert "Message 1" in context
+    assert "Message 2" in context
+    assert "Message 11" in context
+    assert context.count("[Message ") == 12
 
 
 def test_ai_prompt_contains_all_context_sections():
@@ -218,10 +224,11 @@ def test_ai_prompt_contains_all_context_sections():
     assert "LONG-TERM USER MEMORY:" in prompt
     assert "favorite_language: Python" in prompt
     assert "RECENT CONVERSATION:" in prompt
-    assert "user: I am learning Python" in prompt
-    assert "assistant: That's great!" in prompt
+    assert "[Message 1] USER: I am learning Python" in prompt
+    assert "[Message 2] ASSISTANT: That's great!" in prompt
     assert "CURRENT USER MESSAGE:" in prompt
     assert message in prompt
+
 
 # =========================================================
 # DAY 47 - GEMINI INTEGRATION AND RELIABILITY TESTS
@@ -407,7 +414,9 @@ def test_gemini_retry_exhaustion_raises_service_error(
     assert sleep_mock.call_count == 2
     sleep_mock.assert_any_call(1)
     sleep_mock.assert_any_call(2)
-    # =========================================================
+
+
+# =========================================================
 # DAY 48 - AI RESPONSE VALIDATION TESTS
 # =========================================================
 
@@ -453,6 +462,7 @@ def test_ai_response_rejects_whitespace_only_string(ai_service):
         ai_service.validate_ai_response("     \n\t  ")
 
     assert error.value.status_code == 502
+
 
 # =========================================================
 # DAY 49 - EXPONENTIAL BACKOFF TESTS
@@ -501,4 +511,3 @@ def test_retry_delay_handles_case_insensitive_header(ai_service):
     error.response.headers = {"retry-after": "3"}
 
     assert ai_service.get_retry_delay(1, error) == 3
-

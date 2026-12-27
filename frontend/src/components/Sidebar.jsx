@@ -1,20 +1,30 @@
-
 import {
   ShieldCheck,
   LayoutDashboard,
   History,
+  MessageCircle,
   Settings,
   LogOut,
   LockKeyhole,
   ChevronRight,
 } from 'lucide-react'
 
-function Sidebar({ user, activePage = 'audit', onNavigate, onLogout }) {
+function Sidebar({
+  user,
+  activePage = 'audit',
+  onNavigate,
+  onLogout,
+}) {
   const navigation = [
     {
       id: 'overview',
       label: 'Overview',
       icon: LayoutDashboard,
+    },
+    {
+      id: 'chat',
+      label: 'AI Chat',
+      icon: MessageCircle,
     },
     {
       id: 'audit',
@@ -34,7 +44,9 @@ function Sidebar({ user, activePage = 'audit', onNavigate, onLogout }) {
         </div>
 
         <div className="sidebar-brand-text">
-          <span>MiraiDesk<span className="brand-accent">.AI</span></span>
+          <span>
+            MiraiDesk<span className="brand-accent">.AI</span>
+          </span>
           <small>INTELLIGENT WORKSPACE</small>
         </div>
       </div>

@@ -1,4 +1,12 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey
+
+from sqlalchemy import (
+    Column,
+    Integer,
+    String,
+    DateTime,
+    ForeignKey,
+    Text,
+)
 from sqlalchemy.orm import relationship
 from datetime import datetime
 
@@ -23,6 +31,16 @@ class Conversation(Base):
         Integer,
         ForeignKey("users.id"),
         nullable=False
+    )
+
+    summary = Column(
+        Text,
+        nullable=True
+    )
+
+    summary_through_message_id = Column(
+        Integer,
+        nullable=True
     )
 
     created_at = Column(

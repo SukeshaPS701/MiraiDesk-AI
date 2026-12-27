@@ -39,6 +39,13 @@ def test_ai_failure_does_not_save_chat_messages(
         Mock(return_value=None),
     )
 
+    # Keep this unit test isolated from the real database/memory layer.
+    monkeypatch.setattr(
+        chat_module,
+        "get_relevant_memories",
+        Mock(return_value=[]),
+    )
+
     service = ChatService()
 
     monkeypatch.setattr(
@@ -113,6 +120,13 @@ def test_successful_chat_saves_both_messages(
         chat_module,
         "process_memory",
         Mock(return_value=None),
+    )
+
+    # Keep this unit test isolated from the real database/memory layer.
+    monkeypatch.setattr(
+        chat_module,
+        "get_relevant_memories",
+        Mock(return_value=[]),
     )
 
     add_message_mock = Mock(

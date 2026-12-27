@@ -54,3 +54,15 @@ build/
 # ==========================================
 .coverage
 htmlcov/
+# Local backups and database dumps
+*.bak
+*.dump
+*_backup.py
+*_before_*.py
+backend/backups/
+backend/Day54_Review.zip
+
+# Local database utility scripts
+backend/backup_day64.py
+backend/cleanup_chart_data.py
+backend/test_chart_data.py

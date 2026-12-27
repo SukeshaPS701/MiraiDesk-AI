@@ -1,5 +1,15 @@
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import csv
+from datetime import date
+from io import StringIO
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Response,
+)
 
 from sqlalchemy.orm import Session
 
@@ -24,6 +34,8 @@ from app.services.memory_service import (
 
 from app.services.memory_audit_service import (
     get_user_memory_audit_logs,
+    get_user_memory_audit_analytics,
+    get_user_memory_audit_logs_for_export,
 )
 
 
@@ -31,6 +43,70 @@ router = APIRouter(
     prefix="/memory",
     tags=["Memory"]
 )
+
+
+# --------------------------------------------------
+# SHARED AUDIT FILTER VALIDATION
+# --------------------------------------------------
+
+ALLOWED_EVENT_TYPES = {
+    "deletion_requested",
+    "confirmation_rejected",
+    "confirmation_expired",
+    "memories_deleted",
+    "deletion_failed",
+}
+
+ALLOWED_STATUSES = {
+    "success",
+    "failed",
+    "expired",
+}
+
+
+def validate_audit_filters(
+    start_date: date | None,
+    end_date: date | None,
+    event_type: str | None,
+    status: str | None,
+):
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(
+            status_code=422,
+            detail="start_date cannot be after end_date",
+        )
+
+    if event_type and event_type not in ALLOWED_EVENT_TYPES:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid event_type",
+        )
+
+    if status and status not in ALLOWED_STATUSES:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid status",
+        )
+
+
+# --------------------------------------------------
+# CSV FORMULA INJECTION PROTECTION
+# --------------------------------------------------
+
+def safe_csv_value(value):
+    """
+    Prevent spreadsheet formula execution from text values.
+    """
+
+    if value is None:
+        return ""
+
+    value = str(value)
+
+    if value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+
+    return value
 
 
 # --------------------------------------------------
@@ -187,7 +263,7 @@ def delete_existing_memory(
 
 
 # --------------------------------------------------
-# GET MEMORY AUDIT HISTORY
+# GET MEMORY AUDIT HISTORY WITH ADVANCED FILTERS
 # --------------------------------------------------
 
 @router.get(
@@ -197,17 +273,205 @@ def delete_existing_memory(
 def get_memory_audit_history(
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
+
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
+
+    event_type: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=50,
+    ),
+
+    status: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=30,
+    ),
+
+    search: str | None = Query(
+        default=None,
+        max_length=100,
+    ),
+
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    validate_audit_filters(
+        start_date=start_date,
+        end_date=end_date,
+        event_type=event_type,
+        status=status,
+    )
+
     audit_logs = get_user_memory_audit_logs(
         db=db,
         user_id=current_user.id,
         skip=skip,
-        limit=limit
+        limit=limit,
+        start_date=start_date,
+        end_date=end_date,
+        event_type=event_type,
+        status=status,
+        search=search,
     )
 
     return APIResponse(
         success=True,
         data=audit_logs
+    )
+
+
+# --------------------------------------------------
+# EXPORT MEMORY AUDIT LOGS TO CSV
+# --------------------------------------------------
+
+@router.get(
+    "/audit-logs/export",
+    response_class=Response,
+)
+def export_memory_audit_logs(
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
+
+    event_type: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=50,
+    ),
+
+    status: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=30,
+    ),
+
+    search: str | None = Query(
+        default=None,
+        max_length=100,
+    ),
+
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Export all matching audit records as a CSV file.
+
+    Exports are:
+    - Restricted to the authenticated user.
+    - Filtered using the dashboard filters.
+    - Not limited by pagination.
+    - Free of private memory content.
+    """
+
+    validate_audit_filters(
+        start_date=start_date,
+        end_date=end_date,
+        event_type=event_type,
+        status=status,
+    )
+
+    audit_logs = get_user_memory_audit_logs_for_export(
+        db=db,
+        user_id=current_user.id,
+        start_date=start_date,
+        end_date=end_date,
+        event_type=event_type,
+        status=status,
+        search=search,
+    )
+
+    output = StringIO(newline="")
+    writer = csv.writer(output)
+
+    # CSV column headings
+    writer.writerow([
+        "Audit ID",
+        "Event Type",
+        "Status",
+        "Deleted Count",
+        "Created At",
+    ])
+
+    # Export every matching record
+    for log in audit_logs:
+        writer.writerow([
+            log.id,
+            safe_csv_value(log.event_type),
+            safe_csv_value(log.status),
+            log.deleted_count,
+            log.created_at.isoformat()
+            if log.created_at else "",
+        ])
+
+    csv_content = "\ufeff" + output.getvalue()
+
+    filename = (
+        f"miraidesk_audit_logs_{date.today().isoformat()}.csv"
+    )
+
+    return Response(
+        content=csv_content,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{filename}"'
+            ),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+# --------------------------------------------------
+# GET MEMORY AUDIT ANALYTICS
+# --------------------------------------------------
+
+@router.get(
+    "/audit-logs/analytics",
+    response_model=APIResponse[dict]
+)
+def get_memory_audit_analytics(
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
+
+    event_type: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=50,
+    ),
+
+    status: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=30,
+    ),
+
+    search: str | None = Query(
+        default=None,
+        max_length=100,
+    ),
+
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    validate_audit_filters(
+        start_date=start_date,
+        end_date=end_date,
+        event_type=event_type,
+        status=status,
+    )
+
+    analytics = get_user_memory_audit_analytics(
+        db=db,
+        user_id=current_user.id,
+        start_date=start_date,
+        end_date=end_date,
+        event_type=event_type,
+        status=status,
+        search=search,
+    )
+
+    return APIResponse(
+        success=True,
+        data=analytics,
     )

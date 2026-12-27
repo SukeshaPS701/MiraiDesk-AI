@@ -1,8 +1,91 @@
 
+import logging
+import re
+
 from sqlalchemy.orm import Session
 
 from app.models.memory import Memory
 from app.core.exceptions import DatabaseException
+
+
+logger = logging.getLogger("miraidesk.memory")
+
+
+# =========================================================
+# MEMORY VALIDATION
+# =========================================================
+
+def is_valid_memory_content(content: str) -> bool:
+    """
+    Reject empty or meaningless memory content.
+    """
+
+    if not isinstance(content, str):
+        return False
+
+    content = content.strip()
+
+    if not content:
+        return False
+
+    # Require at least one letter or number.
+    if not re.search(r"[A-Za-z0-9]", content):
+        return False
+
+    # Reject very short punctuation-like values.
+    if content.lower() in {
+        "none",
+        "null",
+        "unknown",
+        "nothing",
+        "n/a",
+        "na",
+    }:
+        return False
+
+    return True
+
+
+def is_question_or_request(message: str) -> bool:
+    """
+    Prevent questions and requests from being stored
+    as personal memory statements.
+    """
+
+    if not message or not message.strip():
+        return True
+
+    text = message.strip().lower()
+
+    # Any explicit question mark prevents automatic storage.
+    if "?" in text:
+        return True
+
+    request_prefixes = (
+        "what ",
+        "which ",
+        "who ",
+        "where ",
+        "when ",
+        "why ",
+        "how ",
+        "can you ",
+        "could you ",
+        "would you ",
+        "will you ",
+        "should i ",
+        "do you ",
+        "did you ",
+        "am i ",
+        "is my ",
+        "are my ",
+        "suggest ",
+        "recommend ",
+        "give me ",
+        "help me ",
+    )
+
+    return text.startswith(request_prefixes)
 
 
 # =========================================================
@@ -13,31 +96,38 @@ def create_memory(
     db: Session,
     user_id: int,
     memory_type: str,
-    content: str
+    content: str,
 ):
     """
     Create a new memory or update the user's
     existing memory of the same type.
     """
 
-    if not content or not content.strip():
+    if not is_valid_memory_content(content):
+        logger.warning(
+            "Rejected invalid memory content for user_id=%s.",
+            user_id,
+        )
+        return None
+
+    if not memory_type or not memory_type.strip():
         return None
 
     content = content.strip()
+    memory_type = memory_type.strip()
 
     existing_memory = (
         db.query(Memory)
         .filter(
             Memory.user_id == user_id,
-            Memory.memory_type == memory_type
+            Memory.memory_type == memory_type,
         )
-        .order_by(
-            Memory.created_at.desc()
-        )
+        .order_by(Memory.created_at.desc())
         .first()
     )
 
     if existing_memory:
+
         existing_memory.content = content
 
         try:
@@ -52,7 +142,7 @@ def create_memory(
     memory = Memory(
         user_id=user_id,
         memory_type=memory_type,
-        content=content
+        content=content,
     )
 
     db.add(memory)
@@ -73,7 +163,7 @@ def create_memory(
 
 def get_user_memories(
     db: Session,
-    user_id: int
+    user_id: int,
 ):
     """
     Return all memories belonging to a user.
@@ -81,12 +171,8 @@ def get_user_memories(
 
     return (
         db.query(Memory)
-        .filter(
-            Memory.user_id == user_id
-        )
-        .order_by(
-            Memory.created_at.desc()
-        )
+        .filter(Memory.user_id == user_id)
+        .order_by(Memory.created_at.desc())
         .all()
     )
 
@@ -98,7 +184,7 @@ def get_user_memories(
 def get_memories_by_type(
     db: Session,
     user_id: int,
-    memory_type: str
+    memory_type: str,
 ):
     """
     Return all memories of a specific type
@@ -109,11 +195,9 @@ def get_memories_by_type(
         db.query(Memory)
         .filter(
             Memory.user_id == user_id,
-            Memory.memory_type == memory_type
+            Memory.memory_type == memory_type,
         )
-        .order_by(
-            Memory.created_at.desc()
-        )
+        .order_by(Memory.created_at.desc())
         .all()
     )
 
@@ -125,7 +209,7 @@ def get_memories_by_type(
 def get_relevant_memory(
     db: Session,
     user_id: int,
-    memory_type: str
+    memory_type: str,
 ):
     """
     Return the latest memory of a specific type.
@@ -135,11 +219,9 @@ def get_relevant_memory(
         db.query(Memory)
         .filter(
             Memory.user_id == user_id,
-            Memory.memory_type == memory_type
+            Memory.memory_type == memory_type,
         )
-        .order_by(
-            Memory.created_at.desc()
-        )
+        .order_by(Memory.created_at.desc())
         .first()
     )
 
@@ -152,7 +234,7 @@ def get_relevant_memories(
     db: Session,
     user_id: int,
     memory_type: str = None,
-    limit: int = 5
+    limit: int = 5,
 ):
     """
     Retrieve multiple memories belonging to a user.
@@ -191,10 +273,11 @@ def get_relevant_memories(
 # =========================================================
 
 def get_memory_type_from_message(
-    message: str
+    message: str,
 ):
     """
-    Detect the memory category from a natural-language message.
+    Detect the memory category from a natural-language
+    statement or a specific memory question.
     """
 
     if not message or not message.strip():
@@ -202,15 +285,70 @@ def get_memory_type_from_message(
 
     message_lower = message.lower().strip()
 
+    # -----------------------------------------------------
+    # SPECIFIC MEMORY QUESTIONS
+    # -----------------------------------------------------
+
+    if any(
+        phrase in message_lower
+        for phrase in (
+            "what is my favorite language",
+            "what is my favourite language",
+            "what is my favorite programming language",
+            "what is my favourite programming language",
+            "which language do i like",
+            "which programming language do i like",
+        )
+    ):
+        return "favorite_language"
+
+    if any(
+        phrase in message_lower
+        for phrase in (
+            "what is my goal",
+            "what is my objective",
+            "what is my aim",
+            "what do i want to achieve",
+            "what am i trying to achieve",
+            "what am i working towards",
+        )
+    ):
+        return "goal"
+
+    if any(
+        phrase in message_lower
+        for phrase in (
+            "where do i live",
+            "where i live",
+            "where am i living",
+            "what is my location",
+            "where is my home",
+        )
+    ):
+        return "location"
+
+    # -----------------------------------------------------
+    # DO NOT CLASSIFY GENERAL QUESTIONS AS STATEMENTS
+    # -----------------------------------------------------
+
+    if is_question_or_request(message):
+        return None
+
+    # -----------------------------------------------------
+    # FAVORITE LANGUAGE STATEMENTS
+    # -----------------------------------------------------
+
     favorite_language_patterns = [
-        "favorite programming language",
-        "favourite programming language",
-        "favorite language",
-        "favourite language",
-        "preferred programming language",
-        "preferred language",
-        "programming language do i like",
-        "language do i like",
+        "my favorite programming language is",
+        "my favourite programming language is",
+        "my favorite language is",
+        "my favourite language is",
+        "my preferred programming language is",
+        "my preferred language is",
+        "favorite programming language is",
+        "favorite language is",
+        "preferred programming language is",
+        "preferred language is",
         "i mainly code in",
         "i mostly code in",
         "i usually code in",
@@ -233,10 +371,14 @@ def get_memory_type_from_message(
     ):
         return "favorite_language"
 
+    # -----------------------------------------------------
+    # GOAL STATEMENTS
+    # -----------------------------------------------------
+
     goal_patterns = [
-        "my goal",
-        "my objective",
-        "my aim",
+        "my goal is",
+        "my objective is",
+        "my aim is",
         "i want to achieve",
         "i want to become",
         "i'm trying to become",
@@ -245,10 +387,6 @@ def get_memory_type_from_message(
         "i am planning to become",
         "i'm working towards",
         "i am working towards",
-        "what am i trying to achieve",
-        "what do i want to achieve",
-        "what is my goal",
-        "what is my objective",
         "i hope to become",
         "i plan to become",
         "i am pursuing a career as",
@@ -261,6 +399,10 @@ def get_memory_type_from_message(
     ):
         return "goal"
 
+    # -----------------------------------------------------
+    # LOCATION STATEMENTS
+    # -----------------------------------------------------
+
     location_patterns = [
         "i live in",
         "i am living in",
@@ -272,11 +414,6 @@ def get_memory_type_from_message(
         "i stay in",
         "i'm staying in",
         "i am staying in",
-        "where do i live",
-        "where i live",
-        "where am i living",
-        "what is my location",
-        "where is my home",
     ]
 
     if any(
@@ -294,14 +431,13 @@ def get_memory_type_from_message(
 
 def extract_memory_from_message(
     message: str,
-    memory_type: str
+    memory_type: str,
 ):
     """
-    Extract memory content from a user message.
+    Extract memory content from a user statement.
 
     Only the first sentence after the matching
-    memory phrase is stored to avoid capturing
-    unrelated follow-up sentences.
+    memory phrase is stored.
     """
 
     if (
@@ -311,12 +447,17 @@ def extract_memory_from_message(
     ):
         return None
 
+    if is_question_or_request(message):
+        return None
+
     message_lower = message.lower().strip()
 
     patterns_by_type = {
         "favorite_language": [
             "my favorite programming language is",
+            "my favourite programming language is",
             "my favorite language is",
+            "my favourite language is",
             "my preferred programming language is",
             "my preferred language is",
             "favorite programming language is",
@@ -334,6 +475,9 @@ def extract_memory_from_message(
             "i'm learning",
             "i am currently learning",
             "i'm currently learning",
+            "learning python",
+            "learning java",
+            "learning c++",
         ],
 
         "goal": [
@@ -368,7 +512,10 @@ def extract_memory_from_message(
         ],
     }
 
-    patterns = patterns_by_type.get(memory_type, [])
+    patterns = patterns_by_type.get(
+        memory_type,
+        [],
+    )
 
     for pattern in patterns:
 
@@ -383,11 +530,14 @@ def extract_memory_from_message(
 
             # Stop at the first sentence boundary.
             for separator in [". ", "! ", "? ", "\n"]:
-                content = content.split(separator, 1)[0]
+                content = content.split(
+                    separator,
+                    1,
+                )[0]
 
             content = content.strip().rstrip(".!?")
 
-            if content:
+            if is_valid_memory_content(content):
                 return content
 
     return None
@@ -400,19 +550,24 @@ def extract_memory_from_message(
 def process_memory(
     db: Session,
     user_id: int,
-    message: str
+    message: str,
 ):
     """
     Process a user message for long-term memory.
 
     Steps:
-    1. Detect memory type.
-    2. Extract memory content.
-    3. Create or update the memory.
-    4. Retrieve the stored memory.
+    1. Reject questions and requests.
+    2. Detect a supported memory type.
+    3. Extract meaningful memory content.
+    4. Create or update the memory.
+    5. Retrieve the stored memory.
     """
 
     if not message or not message.strip():
+        return None
+
+    # Critical protection: never save questions or requests.
+    if is_question_or_request(message):
         return None
 
     memory_type = get_memory_type_from_message(message)
@@ -422,23 +577,23 @@ def process_memory(
 
     memory_content = extract_memory_from_message(
         message,
-        memory_type
+        memory_type,
     )
 
-    if not memory_content:
+    if not is_valid_memory_content(memory_content):
         return None
 
     create_memory(
         db=db,
         user_id=user_id,
         memory_type=memory_type,
-        content=memory_content
+        content=memory_content,
     )
 
     return get_relevant_memory(
         db=db,
         user_id=user_id,
-        memory_type=memory_type
+        memory_type=memory_type,
     )
 
 
@@ -447,17 +602,42 @@ def process_memory(
 # =========================================================
 
 def is_memory_question(
-    message: str
+    message: str,
 ):
     """
     Determine whether the user is asking
     about an existing stored memory.
+
+    Recommendation requests should continue to
+    semantic retrieval rather than direct memory lookup.
     """
 
     if not message or not message.strip():
         return False
 
     message_lower = message.lower().strip()
+
+    # These are advice requests, not direct memory questions.
+    recommendation_patterns = [
+        "can you suggest",
+        "could you suggest",
+        "would you suggest",
+        "suggest a",
+        "suggest some",
+        "recommend a",
+        "recommend some",
+        "give me a roadmap",
+        "career roadmap",
+        "technical skills should i improve",
+        "based on what i want to achieve",
+        "based on my goal",
+    ]
+
+    if any(
+        pattern in message_lower
+        for pattern in recommendation_patterns
+    ):
+        return False
 
     memory_question_patterns = [
         "what is my goal",
@@ -475,6 +655,7 @@ def is_memory_question(
         "which programming language do i like",
 
         "where do i live",
+        "where i live",
         "where am i living",
         "what is my location",
         "where is my home",
@@ -503,17 +684,23 @@ def update_memory(
     memory_id: int,
     user_id: int,
     memory_type: str,
-    content: str
+    content: str,
 ):
     """
     Update a memory only if it belongs to the current user.
     """
 
+    if not is_valid_memory_content(content):
+        return None
+
+    if not memory_type or not memory_type.strip():
+        return None
+
     memory = (
         db.query(Memory)
         .filter(
             Memory.id == memory_id,
-            Memory.user_id == user_id
+            Memory.user_id == user_id,
         )
         .first()
     )
@@ -521,7 +708,7 @@ def update_memory(
     if not memory:
         return None
 
-    memory.memory_type = memory_type
+    memory.memory_type = memory_type.strip()
     memory.content = content.strip()
 
     try:
@@ -542,7 +729,7 @@ def update_memory(
 def delete_memory(
     db: Session,
     memory_id: int,
-    user_id: int
+    user_id: int,
 ):
     """
     Delete a memory only if it belongs to the current user.
@@ -552,7 +739,7 @@ def delete_memory(
         db.query(Memory)
         .filter(
             Memory.id == memory_id,
-            Memory.user_id == user_id
+            Memory.user_id == user_id,
         )
         .first()
     )
@@ -578,7 +765,7 @@ def delete_memory(
 def delete_all_user_memories(
     db: Session,
     user_id: int,
-    commit: bool = True
+    commit: bool = True,
 ):
     """
     Delete all saved memories belonging to one user.
