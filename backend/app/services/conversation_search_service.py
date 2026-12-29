@@ -1,6 +1,7 @@
 
 import logging
 import re
+from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -29,6 +30,9 @@ MAX_QUERY_LENGTH = 500
 
 # Reject weak semantic matches.
 MIN_RELEVANCE_SCORE = 0.65
+
+# Supported message roles.
+ALLOWED_ROLES = {"all", "user", "assistant"}
 
 
 # Exclude only conversations explicitly identified as development tests.
@@ -99,8 +103,60 @@ def _extract_keywords(text: str) -> set[str]:
     return keywords
 
 
-def _base_candidate_query(db: Session, user_id: int):
-    """Build a user-isolated query excluding known test conversations."""
+def _validate_search_filters(
+    role: str,
+    start_date: date | None,
+    end_date: date | None,
+) -> None:
+    """Validate optional role and date filters."""
+
+    if not isinstance(role, str):
+        raise ValueError(
+            "Role must be 'all', 'user', or 'assistant'."
+        )
+
+    role = role.strip().lower()
+
+    if role not in ALLOWED_ROLES:
+        raise ValueError(
+            "Role must be 'all', 'user', or 'assistant'."
+        )
+
+    if start_date is not None:
+        if not isinstance(start_date, date) or isinstance(
+            start_date, datetime
+        ):
+            raise ValueError("Start date must be a valid date.")
+
+    if end_date is not None:
+        if not isinstance(end_date, date) or isinstance(
+            end_date, datetime
+        ):
+            raise ValueError("End date must be a valid date.")
+
+    if (
+        start_date is not None
+        and end_date is not None
+        and end_date < start_date
+    ):
+        raise ValueError(
+            "End date cannot be earlier than start date."
+        )
+
+
+def _base_candidate_query(
+    db: Session,
+    user_id: int,
+    role: str = "all",
+    start_date: date | None = None,
+    end_date: date | None = None,
+):
+    """
+    Build a user-isolated query with optional role and date filters.
+
+    Date boundaries are interpreted as UTC calendar dates.
+    The end date is inclusive.
+    """
 
     query = (
         db.query(Message, Conversation.title)
@@ -114,9 +170,38 @@ def _base_candidate_query(db: Session, user_id: int):
         )
     )
 
+    # Exclude known development test conversations.
     for pattern in EXCLUDED_TEST_TITLE_PATTERNS:
         query = query.filter(
             ~Conversation.title.ilike(pattern)
+        )
+
+    # Apply role filter.
+    if role != "all":
+        query = query.filter(
+            Message.role == role
+        )
+
+    # Apply inclusive start date.
+    if start_date is not None:
+        start_datetime = datetime.combine(
+            start_date,
+            time.min,
+        )
+
+        query = query.filter(
+            Message.created_at >= start_datetime
+        )
+
+    # Apply inclusive end date by using the next day's midnight.
+    if end_date is not None:
+        end_datetime = datetime.combine(
+            end_date + timedelta(days=1),
+            time.min,
+        )
+
+        query = query.filter(
+            Message.created_at < end_datetime
         )
 
     return query
@@ -126,6 +211,9 @@ def _retrieve_candidates(
     db: Session,
     user_id: int,
     query_text: str,
+    role: str = "all",
+    start_date: date | None = None,
+    end_date: date | None = None,
 ):
     """
     Retrieve candidates using:
@@ -134,15 +222,24 @@ def _retrieve_candidates(
     - Conversation-title keyword matches.
     - Conversation-summary keyword matches.
 
+    Optional role and date filters are applied before retrieval
+    and semantic ranking.
+
     Summary matches discover conversations, but returned candidates
     are always actual messages.
 
     Every retrieval remains restricted to the authenticated user.
     """
 
-    base_query = _base_candidate_query(db, user_id)
+    base_query = _base_candidate_query(
+        db=db,
+        user_id=user_id,
+        role=role,
+        start_date=start_date,
+        end_date=end_date,
+    )
 
-    # Retrieve recent messages.
+    # Retrieve recent messages within the selected filters.
     recent_candidates = (
         base_query
         .order_by(
@@ -175,7 +272,7 @@ def _retrieve_candidates(
                 Conversation.summary.ilike(pattern)
             )
 
-        # Retrieve older messages using keywords.
+        # Retrieve older matching messages within the same filters.
         keyword_candidates = (
             base_query
             .filter(or_(*conditions))
@@ -219,7 +316,9 @@ def _calculate_keyword_boost(
         f"{conversation_title} {message_text}"
     ).lower()
 
-    searchable_text = _normalize_project_name(searchable_text).lower()
+    searchable_text = _normalize_project_name(
+        searchable_text
+    ).lower()
 
     if not query_keywords:
         return 0.0
@@ -254,6 +353,9 @@ def search_user_conversations(
     query: str,
     ai_client,
     limit: int = MAX_SEARCH_RESULTS,
+    role: str = "all",
+    start_date: date | None = None,
+    end_date: date | None = None,
 ):
     """
     Search the authenticated user's conversations using hybrid retrieval.
@@ -264,6 +366,8 @@ def search_user_conversations(
     - Conversation-summary discovery.
     - Gemini semantic embeddings.
     - Conversation-title and summary context.
+    - Optional role filtering.
+    - Optional inclusive date-range filtering.
     - Minimum relevance filtering.
     - Duplicate-result reduction.
 
@@ -295,17 +399,33 @@ def search_user_conversations(
             f"Result limit must be between 1 and {MAX_SEARCH_RESULTS}."
         )
 
+    if not isinstance(role, str):
+        raise ValueError(
+            "Role must be 'all', 'user', or 'assistant'."
+        )
+
+    role = role.strip().lower()
+
+    _validate_search_filters(
+        role=role,
+        start_date=start_date,
+        end_date=end_date,
+    )
+
     if ai_client is None:
         raise ConversationSearchError(
             "The embedding service is unavailable."
         )
 
     try:
-        # Step 1: Retrieve candidate messages.
+        # Step 1: Retrieve candidate messages using all filters.
         candidates = _retrieve_candidates(
             db=db,
             user_id=user_id,
             query_text=cleaned_query,
+            role=role,
+            start_date=start_date,
+            end_date=end_date,
         )
 
         if not candidates:

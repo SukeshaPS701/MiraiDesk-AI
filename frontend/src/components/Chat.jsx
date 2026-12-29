@@ -332,6 +332,9 @@ function Chat() {
 
   // Conversation search state
   const [searchQuery, setSearchQuery] = useState('')
+  const [searchRole, setSearchRole] = useState('all')
+  const [searchStartDate, setSearchStartDate] = useState('')
+  const [searchEndDate, setSearchEndDate] = useState('')
   const [searchResults, setSearchResults] = useState([])
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchError, setSearchError] = useState('')
@@ -521,12 +524,27 @@ function Chat() {
       return
     }
 
+    if (
+      searchStartDate &&
+      searchEndDate &&
+      searchEndDate < searchStartDate
+    ) {
+      setSearchResults([])
+      setHasSearched(false)
+      setSearchError('End date must be on or after the start date.')
+      return
+    }
+
     setSearchLoading(true)
     setSearchError('')
     setHasSearched(false)
 
     try {
-      const result = await searchConversations(query, 10)
+      const result = await searchConversations(query, 10, {
+        role: searchRole,
+        start_date: searchStartDate || undefined,
+        end_date: searchEndDate || undefined,
+      })
       if (result?.success === false) {
         throw new Error('Conversation search failed.')
       }
@@ -542,6 +560,9 @@ function Chat() {
 
   function handleClearSearch() {
     setSearchQuery('')
+    setSearchRole('all')
+    setSearchStartDate('')
+    setSearchEndDate('')
     setSearchResults([])
     setSearchError('')
     setHasSearched(false)
@@ -711,17 +732,66 @@ function Chat() {
               maxLength={500}
               aria-label="Search conversations"
             />
-            {searchQuery && (
+            {(searchQuery || searchRole !== 'all' || searchStartDate || searchEndDate) && (
               <button
                 type="button"
                 onClick={handleClearSearch}
-                aria-label="Clear search"
-                title="Clear search"
+                aria-label="Clear search and filters"
+                title="Clear search and filters"
               >
                 ×
               </button>
             )}
           </div>
+
+          <div className="conversation-search-filters">
+            <label className="conversation-search-filter">
+              <span>Message role</span>
+              <select
+                value={searchRole}
+                onChange={(event) => {
+                  setSearchRole(event.target.value)
+                  setSearchError('')
+                  setHasSearched(false)
+                }}
+                aria-label="Filter by message role"
+              >
+                <option value="all">All messages</option>
+                <option value="user">User</option>
+                <option value="assistant">Assistant</option>
+              </select>
+            </label>
+
+            <label className="conversation-search-filter">
+              <span>From date</span>
+              <input
+                type="date"
+                value={searchStartDate}
+                onChange={(event) => {
+                  setSearchStartDate(event.target.value)
+                  setSearchError('')
+                  setHasSearched(false)
+                }}
+                aria-label="Search from date"
+              />
+            </label>
+
+            <label className="conversation-search-filter">
+              <span>To date</span>
+              <input
+                type="date"
+                value={searchEndDate}
+                onChange={(event) => {
+                  setSearchEndDate(event.target.value)
+                  setSearchError('')
+                  setHasSearched(false)
+                }}
+                min={searchStartDate || undefined}
+                aria-label="Search to date"
+              />
+            </label>
+          </div>
+
           <button
             type="submit"
             className="conversation-search-submit"

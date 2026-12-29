@@ -1,4 +1,6 @@
 
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -24,11 +26,20 @@ class ConversationSearchRequest(BaseModel):
         min_length=2,
         max_length=500,
     )
+
     limit: int = Field(
         default=10,
         ge=1,
         le=10,
     )
+
+    role: str = Field(
+        default="all",
+    )
+
+    start_date: date | None = None
+
+    end_date: date | None = None
 
 
 @router.post("/search")
@@ -52,6 +63,9 @@ def search_conversations(
             query=request.query,
             ai_client=ai_service.client,
             limit=request.limit,
+            role=request.role,
+            start_date=request.start_date,
+            end_date=request.end_date,
         )
 
     except ValueError as error:

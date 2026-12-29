@@ -1,5 +1,5 @@
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import create_engine
@@ -150,7 +150,38 @@ def create_conversation(db, user_id, title, messages):
     return conversation
 
 
-def run_search(db, user_id, query, limit=10):
+def add_message(
+    db,
+    conversation_id,
+    role,
+    content,
+    created_at,
+):
+    """Create a message with a specified role and timestamp."""
+
+    message = Message(
+        conversation_id=conversation_id,
+        role=role,
+        content=content,
+        created_at=created_at,
+    )
+
+    db.add(message)
+    db.commit()
+    db.refresh(message)
+
+    return message
+
+
+def run_search(
+    db,
+    user_id,
+    query,
+    limit=10,
+    role="all",
+    start_date=None,
+    end_date=None,
+):
     """Execute conversation search using a mocked AI client."""
 
     return search_service.search_user_conversations(
@@ -159,6 +190,9 @@ def run_search(db, user_id, query, limit=10):
         query=query,
         ai_client=object(),
         limit=limit,
+        role=role,
+        start_date=start_date,
+        end_date=end_date,
     )
 
 
@@ -592,3 +626,345 @@ def test_summary_search_preserves_user_isolation(
         result["conversation_id"] != private_conversation.id
         for result in results
     )
+
+
+# ============================================================
+# DAY 73: ROLE AND DATE FILTER TESTS
+# ============================================================
+
+
+def test_role_filter_returns_only_user_messages(
+    db_session,
+    mock_embeddings,
+):
+    """User role filter must exclude assistant messages."""
+
+    user = create_user(
+        db_session,
+        "role_user",
+        "role@example.com",
+    )
+
+    conversation = create_conversation(
+        db_session,
+        user.id,
+        "Project Discussion",
+        ["Project discussion from the user."],
+    )
+
+    add_message(
+        db_session,
+        conversation.id,
+        "assistant",
+        "Project discussion from the assistant.",
+        datetime(2026, 12, 29, 10, 0, 0),
+    )
+
+    results = run_search(
+        db_session,
+        user.id,
+        "project discussion",
+        role="user",
+    )
+
+    assert results
+    assert all(result["role"] == "user" for result in results)
+
+
+def test_role_filter_returns_only_assistant_messages(
+    db_session,
+    mock_embeddings,
+):
+    """Assistant role filter must exclude user messages."""
+
+    user = create_user(
+        db_session,
+        "assistant_user",
+        "assistant@example.com",
+    )
+
+    conversation = create_conversation(
+        db_session,
+        user.id,
+        "Project Discussion",
+        ["Project discussion from the user."],
+    )
+
+    add_message(
+        db_session,
+        conversation.id,
+        "assistant",
+        "Project discussion from the assistant.",
+        datetime(2026, 12, 29, 10, 0, 0),
+    )
+
+    results = run_search(
+        db_session,
+        user.id,
+        "project discussion",
+        role="assistant",
+    )
+
+    assert results
+    assert all(
+        result["role"] == "assistant"
+        for result in results
+    )
+
+
+def test_date_filter_includes_start_and_end_dates(
+    db_session,
+    mock_embeddings,
+):
+    """Date filtering must include both selected calendar dates."""
+
+    user = create_user(
+        db_session,
+        "date_user",
+        "date@example.com",
+    )
+
+    conversation = Conversation(
+        title="Project Discussion",
+        user_id=user.id,
+    )
+
+    db_session.add(conversation)
+    db_session.commit()
+    db_session.refresh(conversation)
+
+    add_message(
+        db_session,
+        conversation.id,
+        "user",
+        "Project discussion on the start date.",
+        datetime(2026, 12, 1, 0, 0, 0),
+    )
+
+    add_message(
+        db_session,
+        conversation.id,
+        "user",
+        "Project discussion on the end date.",
+        datetime(2026, 12, 2, 23, 59, 59, 999999),
+    )
+
+    add_message(
+        db_session,
+        conversation.id,
+        "user",
+        "Project discussion outside the date range.",
+        datetime(2026, 12, 3, 0, 0, 0),
+    )
+
+    results = run_search(
+        db_session,
+        user.id,
+        "project discussion",
+        start_date=date(2026, 12, 1),
+        end_date=date(2026, 12, 2),
+    )
+
+    contents = {
+        result["content"]
+        for result in results
+    }
+
+    assert "Project discussion on the start date." in contents
+    assert "Project discussion on the end date." in contents
+    assert "Project discussion outside the date range." not in contents
+
+
+def test_combined_role_and_date_filters(
+    db_session,
+    mock_embeddings,
+):
+    """Role and date filters must work together."""
+
+    user = create_user(
+        db_session,
+        "combined_user",
+        "combined@example.com",
+    )
+
+    conversation = Conversation(
+        title="Project Discussion",
+        user_id=user.id,
+    )
+
+    db_session.add(conversation)
+    db_session.commit()
+    db_session.refresh(conversation)
+
+    add_message(
+        db_session,
+        conversation.id,
+        "assistant",
+        "Project discussion assistant inside range.",
+        datetime(2026, 12, 10, 12, 0, 0),
+    )
+
+    add_message(
+        db_session,
+        conversation.id,
+        "user",
+        "Project discussion user inside range.",
+        datetime(2026, 12, 10, 13, 0, 0),
+    )
+
+    add_message(
+        db_session,
+        conversation.id,
+        "assistant",
+        "Project discussion assistant outside range.",
+        datetime(2026, 12, 15, 12, 0, 0),
+    )
+
+    results = run_search(
+        db_session,
+        user.id,
+        "project discussion",
+        role="assistant",
+        start_date=date(2026, 12, 10),
+        end_date=date(2026, 12, 10),
+    )
+
+    assert results
+    assert all(result["role"] == "assistant" for result in results)
+    assert all(
+        result["created_at"].date() == date(2026, 12, 10)
+        for result in results
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid_role",
+    ["admin", "system", "unknown", ""],
+)
+def test_rejects_invalid_roles(
+    db_session,
+    invalid_role,
+):
+    """Unsupported roles must be rejected."""
+
+    with pytest.raises(ValueError):
+        run_search(
+            db_session,
+            user_id=1,
+            query="project discussion",
+            role=invalid_role,
+        )
+
+
+def test_rejects_end_date_before_start_date(db_session):
+    """End date must not be earlier than start date."""
+
+    with pytest.raises(ValueError):
+        run_search(
+            db_session,
+            user_id=1,
+            query="project discussion",
+            start_date=date(2026, 12, 20),
+            end_date=date(2026, 12, 10),
+        )
+
+
+def test_date_filter_preserves_user_isolation(
+    db_session,
+    mock_embeddings,
+):
+    """Date filters must never expose another user's messages."""
+
+    user_one = create_user(
+        db_session,
+        "date_owner_one",
+        "date_owner1@example.com",
+    )
+
+    user_two = create_user(
+        db_session,
+        "date_owner_two",
+        "date_owner2@example.com",
+    )
+
+    conversation_one = Conversation(
+        title="Project Discussion",
+        user_id=user_one.id,
+    )
+
+    conversation_two = Conversation(
+        title="Project Discussion",
+        user_id=user_two.id,
+    )
+
+    db_session.add_all([
+        conversation_one,
+        conversation_two,
+    ])
+    db_session.commit()
+    db_session.refresh(conversation_one)
+    db_session.refresh(conversation_two)
+
+    add_message(
+        db_session,
+        conversation_one.id,
+        "user",
+        "Project discussion belonging to user one.",
+        datetime(2026, 12, 10, 10, 0, 0),
+    )
+
+    add_message(
+        db_session,
+        conversation_two.id,
+        "user",
+        "Project discussion belonging to user two.",
+        datetime(2026, 12, 10, 11, 0, 0),
+    )
+
+    results = run_search(
+        db_session,
+        user_two.id,
+        "project discussion",
+        start_date=date(2026, 12, 10),
+        end_date=date(2026, 12, 10),
+    )
+
+    assert results
+    assert all(
+        result["conversation_id"] == conversation_two.id
+        for result in results
+    )
+    assert all(
+        "belonging to user one" not in result["content"]
+        for result in results
+    )
+
+
+def test_role_filter_is_case_insensitive(
+    db_session,
+    mock_embeddings,
+):
+    """Role values should be normalized before searching."""
+
+    user = create_user(
+        db_session,
+        "case_role_user",
+        "case_role@example.com",
+    )
+
+    create_conversation(
+        db_session,
+        user.id,
+        "Project Discussion",
+        ["Project discussion from the user."],
+    )
+
+    results = run_search(
+        db_session,
+        user.id,
+        "project discussion",
+        role="USER",
+    )
+
+    assert results
+    assert all(result["role"] == "user" for result in results)

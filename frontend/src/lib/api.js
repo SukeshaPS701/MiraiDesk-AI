@@ -203,8 +203,12 @@ export async function getConversationMessages(conversationId) {
   return apiRequest(`/conversations/${conversationId}/messages`)
 }
 
-// Search the authenticated user's conversations
-export async function searchConversations(query, limit = 10) {
+// Search conversations with role and date filters
+export async function searchConversations(
+  query,
+  limit = 10,
+  filters = {}
+) {
   const cleanedQuery = String(query ?? '').trim()
 
   if (cleanedQuery.length < 2) {
@@ -215,12 +219,23 @@ export async function searchConversations(query, limit = 10) {
     throw new Error('Search query cannot exceed 500 characters.')
   }
 
+  const searchPayload = {
+    query: cleanedQuery,
+    limit,
+    role: filters.role || 'all',
+  }
+
+  if (filters.start_date) {
+    searchPayload.start_date = filters.start_date
+  }
+
+  if (filters.end_date) {
+    searchPayload.end_date = filters.end_date
+  }
+
   return apiRequest('/conversations/search', {
     method: 'POST',
-    body: JSON.stringify({
-      query: cleanedQuery,
-      limit,
-    }),
+    body: JSON.stringify(searchPayload),
   })
 }
 
