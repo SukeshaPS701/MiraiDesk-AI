@@ -203,7 +203,7 @@ export async function getConversationMessages(conversationId) {
   return apiRequest(`/conversations/${conversationId}/messages`)
 }
 
-// Search conversations with role and date filters
+// Search conversations with pagination, role and date filters
 export async function searchConversations(
   query,
   limit = 10,
@@ -219,18 +219,37 @@ export async function searchConversations(
     throw new Error('Search query cannot exceed 500 characters.')
   }
 
+  if (!Number.isInteger(limit) || limit < 1 || limit > 10) {
+    throw new Error('Search limit must be between 1 and 10.')
+  }
+
+  const page = Number(filters.page ?? 1)
+
+  if (!Number.isInteger(page) || page < 1) {
+    throw new Error('Page number must be a positive integer.')
+  }
+
+  const role = filters.role || 'all'
+
+  if (!['all', 'user', 'assistant'].includes(role)) {
+    throw new Error('Invalid search role.')
+  }
+
+  if (
+    filters.start_date &&
+    filters.end_date &&
+    filters.end_date < filters.start_date
+  ) {
+    throw new Error('End date must be on or after the start date.')
+  }
+
   const searchPayload = {
     query: cleanedQuery,
     limit,
-    role: filters.role || 'all',
-  }
-
-  if (filters.start_date) {
-    searchPayload.start_date = filters.start_date
-  }
-
-  if (filters.end_date) {
-    searchPayload.end_date = filters.end_date
+    page,
+    role,
+    start_date: filters.start_date || null,
+    end_date: filters.end_date || null,
   }
 
   return apiRequest('/conversations/search', {

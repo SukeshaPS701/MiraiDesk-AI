@@ -17,7 +17,7 @@ from app.services.semantic_memory_service import (
 logger = logging.getLogger(__name__)
 
 
-# Candidate limits keep Gemini embedding usage manageable.
+# Candidate limits keep embedding usage manageable.
 MAX_RECENT_CANDIDATES = 100
 MAX_KEYWORD_CANDIDATES = 100
 MAX_SEARCH_CANDIDATES = 200
@@ -28,14 +28,11 @@ MAX_RESULTS_PER_CONVERSATION = 3
 MIN_QUERY_LENGTH = 2
 MAX_QUERY_LENGTH = 500
 
-# Reject weak semantic matches.
 MIN_RELEVANCE_SCORE = 0.65
 
-# Supported message roles.
 ALLOWED_ROLES = {"all", "user", "assistant"}
 
 
-# Exclude only conversations explicitly identified as development tests.
 EXCLUDED_TEST_TITLE_PATTERNS = (
     "%my first miraidesk chat%",
     "%context edge case test%",
@@ -56,8 +53,6 @@ STOP_WORDS = {
     "to", "was", "we", "were", "what", "when", "where",
     "which", "who", "why", "will", "with", "would",
     "you", "your",
-
-    # Generic intent words should not dominate project searches.
     "work", "worked", "working", "works",
 }
 
@@ -67,14 +62,7 @@ class ConversationSearchError(Exception):
 
 
 def _normalize_project_name(text: str) -> str:
-    """
-    Normalize common spellings of the MiraiDesk-AI project name.
-
-    Supported:
-    - MiraiDesk-AI
-    - MiraiDesk AI
-    - Mirai Desk AI
-    """
+    """Normalize common spellings of the MiraiDesk-AI project name."""
 
     return re.sub(
         r"mirai\s*desk\s*[- ]?\s*ai",
@@ -94,13 +82,11 @@ def _extract_keywords(text: str) -> set[str]:
         normalized_text.lower(),
     )
 
-    keywords = {
+    return {
         word
         for word in words
         if len(word) >= 2 and word not in STOP_WORDS
     }
-
-    return keywords
 
 
 def _validate_search_filters(
@@ -144,6 +130,31 @@ def _validate_search_filters(
         )
 
 
+def _validate_pagination(
+    page: int,
+    page_size: int,
+    include_metadata: bool,
+) -> None:
+    """Validate pagination arguments."""
+
+    if not isinstance(page, int) or isinstance(page, bool):
+        raise ValueError("Page must be a positive integer.")
+
+    if page < 1:
+        raise ValueError("Page must be at least 1.")
+
+    if not isinstance(page_size, int) or isinstance(page_size, bool):
+        raise ValueError("Result limit must be an integer.")
+
+    if page_size < 1 or page_size > MAX_SEARCH_RESULTS:
+        raise ValueError(
+            f"Result limit must be between 1 and {MAX_SEARCH_RESULTS}."
+        )
+
+    if not isinstance(include_metadata, bool):
+        raise ValueError("include_metadata must be a boolean.")
+
+
 def _base_candidate_query(
     db: Session,
     user_id: int,
@@ -170,19 +181,14 @@ def _base_candidate_query(
         )
     )
 
-    # Exclude known development test conversations.
     for pattern in EXCLUDED_TEST_TITLE_PATTERNS:
         query = query.filter(
             ~Conversation.title.ilike(pattern)
         )
 
-    # Apply role filter.
     if role != "all":
-        query = query.filter(
-            Message.role == role
-        )
+        query = query.filter(Message.role == role)
 
-    # Apply inclusive start date.
     if start_date is not None:
         start_datetime = datetime.combine(
             start_date,
@@ -193,7 +199,6 @@ def _base_candidate_query(
             Message.created_at >= start_datetime
         )
 
-    # Apply inclusive end date by using the next day's midnight.
     if end_date is not None:
         end_datetime = datetime.combine(
             end_date + timedelta(days=1),
@@ -216,18 +221,9 @@ def _retrieve_candidates(
     end_date: date | None = None,
 ):
     """
-    Retrieve candidates using:
-    - Recent messages.
-    - Message-content keyword matches.
-    - Conversation-title keyword matches.
-    - Conversation-summary keyword matches.
+    Retrieve candidates using recent messages and keyword matches.
 
-    Optional role and date filters are applied before retrieval
-    and semantic ranking.
-
-    Summary matches discover conversations, but returned candidates
-    are always actual messages.
-
+    Optional filters are applied before retrieval and semantic ranking.
     Every retrieval remains restricted to the authenticated user.
     """
 
@@ -239,7 +235,6 @@ def _retrieve_candidates(
         end_date=end_date,
     )
 
-    # Retrieve recent messages within the selected filters.
     recent_candidates = (
         base_query
         .order_by(
@@ -251,7 +246,6 @@ def _retrieve_candidates(
     )
 
     keywords = _extract_keywords(query_text)
-
     keyword_candidates = []
 
     if keywords:
@@ -260,19 +254,10 @@ def _retrieve_candidates(
         for keyword in keywords:
             pattern = f"%{keyword}%"
 
-            conditions.append(
-                Message.content.ilike(pattern)
-            )
+            conditions.append(Message.content.ilike(pattern))
+            conditions.append(Conversation.title.ilike(pattern))
+            conditions.append(Conversation.summary.ilike(pattern))
 
-            conditions.append(
-                Conversation.title.ilike(pattern)
-            )
-
-            conditions.append(
-                Conversation.summary.ilike(pattern)
-            )
-
-        # Retrieve older matching messages within the same filters.
         keyword_candidates = (
             base_query
             .filter(or_(*conditions))
@@ -284,11 +269,9 @@ def _retrieve_candidates(
             .all()
         )
 
-    # Merge candidates and remove duplicate message IDs.
     combined = {}
 
     for message, title in recent_candidates + keyword_candidates:
-
         if not isinstance(message.content, str):
             continue
 
@@ -331,20 +314,48 @@ def _calculate_keyword_boost(
 
     overlap_ratio = len(matched_keywords) / len(query_keywords)
 
-    # Reward messages containing more distinctive query terms.
     boost = 0.12 * overlap_ratio
 
-    # Exact phrase matches receive an additional boost.
     if normalized_query.lower() in searchable_text:
         boost += 0.05
 
-    # Matching the conversation title adds relevance.
     title_keywords = _extract_keywords(conversation_title)
 
     if query_keywords.intersection(title_keywords):
         boost += 0.03
 
     return min(boost, 0.20)
+
+
+def _build_pagination_response(
+    results: list,
+    page: int,
+    page_size: int,
+) -> dict:
+    """Slice ranked results and build pagination metadata."""
+
+    total_results = len(results)
+
+    total_pages = (
+        (total_results + page_size - 1) // page_size
+    )
+
+    start_index = (page - 1) * page_size
+    end_index = start_index + page_size
+
+    page_results = results[start_index:end_index]
+
+    return {
+        "data": page_results,
+        "pagination": {
+            "page": page,
+            "page_size": page_size,
+            "total_results": total_results,
+            "total_pages": total_pages,
+            "has_next": page < total_pages,
+            "has_previous": page > 1,
+        },
+    }
 
 
 def search_user_conversations(
@@ -356,24 +367,26 @@ def search_user_conversations(
     role: str = "all",
     start_date: date | None = None,
     end_date: date | None = None,
+    page: int = 1,
+    include_metadata: bool = False,
 ):
     """
     Search the authenticated user's conversations using hybrid retrieval.
 
-    Combines:
-    - Recent-message retrieval.
-    - Keyword-based retrieval.
-    - Conversation-summary discovery.
-    - Gemini semantic embeddings.
-    - Conversation-title and summary context.
-    - Optional role filtering.
-    - Optional inclusive date-range filtering.
-    - Minimum relevance filtering.
-    - Duplicate-result reduction.
+    Pagination is applied only after:
+    - Candidate retrieval.
+    - Semantic and keyword relevance scoring.
+    - Relevance sorting.
+    - The per-conversation result limit.
 
-    Search results always contain real messages.
+    By default, the function returns a list to preserve compatibility
+    with existing service callers and tests.
 
-    Existing conversations and messages are never modified.
+    Set include_metadata=True to receive:
+        {
+            "data": [...],
+            "pagination": {...}
+        }
     """
 
     if not isinstance(query, str):
@@ -391,13 +404,11 @@ def search_user_conversations(
             "Search query cannot exceed 500 characters."
         )
 
-    if not isinstance(limit, int) or isinstance(limit, bool):
-        raise ValueError("Result limit must be an integer.")
-
-    if limit < 1 or limit > MAX_SEARCH_RESULTS:
-        raise ValueError(
-            f"Result limit must be between 1 and {MAX_SEARCH_RESULTS}."
-        )
+    _validate_pagination(
+        page=page,
+        page_size=limit,
+        include_metadata=include_metadata,
+    )
 
     if not isinstance(role, str):
         raise ValueError(
@@ -429,6 +440,13 @@ def search_user_conversations(
         )
 
         if not candidates:
+            if include_metadata:
+                return _build_pagination_response(
+                    results=[],
+                    page=page,
+                    page_size=limit,
+                )
+
             return []
 
         query_keywords = _extract_keywords(cleaned_query)
@@ -459,11 +477,10 @@ def search_user_conversations(
                 for conversation_id, summary in summary_rows
             }
 
-        # Step 3: Build embedding context using title, summary and message.
+        # Step 3: Build embedding context.
         embedding_text_by_message = {}
 
         for message, title in candidates:
-
             message_text = message.content.strip()
 
             summary = summaries.get(
@@ -504,11 +521,9 @@ def search_user_conversations(
         ranked_results = []
 
         for message, conversation_title in candidates:
-
             message_text = message.content.strip()
 
             embedding_text = embedding_text_by_message[message.id]
-
             message_embedding = embeddings.get(embedding_text)
 
             if message_embedding is None:
@@ -536,7 +551,6 @@ def search_user_conversations(
                 1.0,
             )
 
-            # Reject weak or unrelated matches.
             if relevance_score < MIN_RELEVANCE_SCORE:
                 continue
 
@@ -560,12 +574,13 @@ def search_user_conversations(
             reverse=True,
         )
 
-        # Step 8: Limit results per conversation.
+        # Step 8: Enforce the per-conversation result limit.
+        # Do not stop at the page size here. Pagination must happen
+        # after the complete ranked result set has been assembled.
         final_results = []
         conversation_counts = {}
 
         for result in ranked_results:
-
             conversation_id = result["conversation_id"]
 
             current_count = conversation_counts.get(
@@ -580,16 +595,24 @@ def search_user_conversations(
 
             conversation_counts[conversation_id] = current_count + 1
 
-            if len(final_results) >= limit:
-                break
+        # Step 9: Apply pagination after ranking and filtering.
+        if include_metadata:
+            return _build_pagination_response(
+                results=final_results,
+                page=page,
+                page_size=limit,
+            )
 
-        return final_results
+        # Preserve the original list response for existing callers.
+        start_index = (page - 1) * limit
+        end_index = start_index + limit
+
+        return final_results[start_index:end_index]
 
     except ConversationSearchError:
         raise
 
     except Exception as error:
-
         logger.exception(
             "Conversation search failed for user_id=%s",
             user_id,

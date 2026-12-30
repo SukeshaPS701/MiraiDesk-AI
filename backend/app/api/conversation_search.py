@@ -33,6 +33,11 @@ class ConversationSearchRequest(BaseModel):
         le=10,
     )
 
+    page: int = Field(
+        default=1,
+        ge=1,
+    )
+
     role: str = Field(
         default="all",
     )
@@ -66,6 +71,8 @@ def search_conversations(
             role=request.role,
             start_date=request.start_date,
             end_date=request.end_date,
+            page=request.page,
+            include_metadata=True,
         )
 
     except ValueError as error:
@@ -82,6 +89,7 @@ def search_conversations(
 
     return {
         "success": True,
-        "data": results,
-        "count": len(results),
+        "data": results["data"],
+        "count": len(results["data"]),
+        "pagination": results["pagination"],
     }

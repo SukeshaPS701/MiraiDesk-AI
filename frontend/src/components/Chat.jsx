@@ -336,6 +336,14 @@ function Chat() {
   const [searchStartDate, setSearchStartDate] = useState('')
   const [searchEndDate, setSearchEndDate] = useState('')
   const [searchResults, setSearchResults] = useState([])
+  const [searchPagination, setSearchPagination] = useState({
+    page: 1,
+    page_size: 10,
+    total_results: 0,
+    total_pages: 0,
+    has_next: false,
+    has_previous: false,
+  })
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchError, setSearchError] = useState('')
   const [hasSearched, setHasSearched] = useState(false)
@@ -513,8 +521,7 @@ function Chat() {
   // SEARCH CONVERSATIONS
   // -----------------------------------------------
 
-  async function handleConversationSearch(event) {
-    event.preventDefault()
+  async function performConversationSearch(nextPage = 1) {
     const query = searchQuery.trim()
 
     if (query.length < 2) {
@@ -537,25 +544,65 @@ function Chat() {
 
     setSearchLoading(true)
     setSearchError('')
-    setHasSearched(false)
 
     try {
       const result = await searchConversations(query, 10, {
+        page: nextPage,
         role: searchRole,
         start_date: searchStartDate || undefined,
         end_date: searchEndDate || undefined,
       })
+
       if (result?.success === false) {
         throw new Error('Conversation search failed.')
       }
-      setSearchResults(Array.isArray(result?.data) ? result.data : [])
+
+      const results = Array.isArray(result?.data) ? result.data : []
+      setSearchResults(results)
+
+      setSearchPagination(
+        result?.pagination || {
+          page: nextPage,
+          page_size: 10,
+          total_results: result?.count ?? results.length,
+          total_pages: results.length > 0 ? 1 : 0,
+          has_next: false,
+          has_previous: nextPage > 1,
+        }
+      )
+
       setHasSearched(true)
     } catch (err) {
       setSearchResults([])
+      setSearchPagination({
+        page: 1,
+        page_size: 10,
+        total_results: 0,
+        total_pages: 0,
+        has_next: false,
+        has_previous: false,
+      })
       setSearchError(err.message || 'Unable to search conversations.')
     } finally {
       setSearchLoading(false)
     }
+  }
+
+  async function handleConversationSearch(event) {
+    event.preventDefault()
+    await performConversationSearch(1)
+  }
+
+  async function handleSearchPageChange(nextPage) {
+    if (
+      searchLoading ||
+      nextPage < 1 ||
+      nextPage > searchPagination.total_pages
+    ) {
+      return
+    }
+
+    await performConversationSearch(nextPage)
   }
 
   function handleClearSearch() {
@@ -566,6 +613,14 @@ function Chat() {
     setSearchResults([])
     setSearchError('')
     setHasSearched(false)
+    setSearchPagination({
+      page: 1,
+      page_size: 10,
+      total_results: 0,
+      total_pages: 0,
+      has_next: false,
+      has_previous: false,
+    })
   }
 
   function handleSearchResultClick(result) {
@@ -821,7 +876,7 @@ function Chat() {
         {hasSearched && !searchLoading && (
           <div className="conversation-search-results">
             <div className="conversation-search-results-heading">
-              SEARCH RESULTS ({searchResults.length})
+              SEARCH RESULTS ({searchPagination.total_results})
               <button type="button" onClick={handleClearSearch}>Clear</button>
             </div>
 
@@ -852,6 +907,41 @@ function Chat() {
                   </span>
                 </button>
               ))
+            )}
+
+            {searchPagination.total_pages > 1 && (
+              <div className="conversation-search-pagination">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleSearchPageChange(searchPagination.page - 1)
+                  }
+                  disabled={
+                    searchLoading ||
+                    !searchPagination.has_previous
+                  }
+                >
+                  Previous
+                </button>
+
+                <span>
+                  Page {searchPagination.page} of{' '}
+                  {searchPagination.total_pages}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleSearchPageChange(searchPagination.page + 1)
+                  }
+                  disabled={
+                    searchLoading ||
+                    !searchPagination.has_next
+                  }
+                >
+                  Next
+                </button>
+              </div>
             )}
           </div>
         )}

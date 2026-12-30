@@ -24,3 +24,32 @@ body,
 body {
   min-height: 100vh;
 }
+.conversation-search-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 4px;
+  margin-top: 10px;
+  border-top: 1px solid var(--border-color, #333);
+}
+
+.conversation-search-pagination button {
+  padding: 7px 12px;
+  border: 1px solid var(--border-color, #444);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.conversation-search-pagination button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.conversation-search-pagination span {
+  font-size: 12px;
+  opacity: 0.8;
+}
