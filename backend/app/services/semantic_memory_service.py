@@ -85,6 +85,15 @@ EMBEDDING_MAX_ATTEMPTS = 3
 _embedding_cache = OrderedDict()
 _embedding_cache_lock = threading.Lock()
 
+# Thread-safe cache observability metrics.
+_embedding_cache_metrics = {
+    "hits": 0,
+    "misses": 0,
+    "generated_embeddings": 0,
+    "evictions": 0,
+    "generation_time_seconds": 0.0,
+}
+
 
 # =========================================================
 # COSINE SIMILARITY
@@ -131,7 +140,14 @@ def get_cached_embeddings(
     Generate embeddings only for texts that are not
     already cached.
 
-    Cache keys include the model and exact text.
+    Tracks:
+    - Cache hits.
+    - Cache misses.
+    - Successfully generated embeddings.
+    - LRU evictions.
+    - Gemini API generation time.
+
+    Cache keys include the model and exact normalized text.
 
     Missing embeddings are generated in batches of
     at most EMBEDDING_BATCH_SIZE requests.
@@ -155,7 +171,7 @@ def get_cached_embeddings(
     missing_texts = []
 
     # -----------------------------------------------------
-    # CHECK CACHE
+    # CHECK CACHE AND RECORD METRICS
     # -----------------------------------------------------
 
     with _embedding_cache_lock:
@@ -179,8 +195,13 @@ def get_cached_embeddings(
 
                 results[text] = cached_vector
 
+                _embedding_cache_metrics["hits"] += 1
+
             else:
+
                 missing_texts.append(text)
+
+                _embedding_cache_metrics["misses"] += 1
 
     # -----------------------------------------------------
     # GENERATE ONLY MISSING EMBEDDINGS
@@ -229,6 +250,8 @@ def get_cached_embeddings(
 
             for attempt in range(EMBEDDING_MAX_ATTEMPTS):
 
+                started_at = time.perf_counter()
+
                 try:
 
                     response = ai_client.models.embed_content(
@@ -274,6 +297,18 @@ def get_cached_embeddings(
                     else:
                         raise
 
+                finally:
+
+                    elapsed = (
+                        time.perf_counter() - started_at
+                    )
+
+                    with _embedding_cache_lock:
+
+                        _embedding_cache_metrics[
+                            "generation_time_seconds"
+                        ] += elapsed
+
             if response is None:
                 raise RuntimeError(
                     "Gemini embedding request failed."
@@ -289,6 +324,8 @@ def get_cached_embeddings(
                     "Invalid Gemini embedding response."
                 )
 
+            batch_vectors = {}
+
             for index, text in enumerate(batch_texts):
 
                 vector = tuple(
@@ -300,11 +337,19 @@ def get_cached_embeddings(
                         "Gemini returned an empty embedding."
                     )
 
-                generated_vectors[text] = vector
+                batch_vectors[text] = vector
 
-        # -------------------------------------------------
+            generated_vectors.update(batch_vectors)
+
+            with _embedding_cache_lock:
+
+                _embedding_cache_metrics[
+                    "generated_embeddings"
+                ] += len(batch_vectors)
+
+        # -----------------------------------------------------
         # STORE IN CACHE
-        # -------------------------------------------------
+        # -----------------------------------------------------
 
         # Cache only after every batch succeeds.
         with _embedding_cache_lock:
@@ -326,9 +371,14 @@ def get_cached_embeddings(
                     len(_embedding_cache)
                     > EMBEDDING_CACHE_MAX_SIZE
                 ):
+
                     _embedding_cache.popitem(
                         last=False
                     )
+
+                    _embedding_cache_metrics[
+                        "evictions"
+                    ] += 1
 
                 results[text] = vector
 
@@ -341,28 +391,60 @@ def get_cached_embeddings(
 
 def clear_embedding_cache():
     """
-    Clear cached embeddings.
-
-    Useful for tests or when explicitly refreshing
-    the in-process embedding cache.
+    Clear cached embeddings and reset cache metrics.
     """
 
     with _embedding_cache_lock:
+
         _embedding_cache.clear()
 
+        for metric in _embedding_cache_metrics:
+            _embedding_cache_metrics[metric] = 0
+
     logger.info(
-        "Semantic embedding cache cleared."
+        "Semantic embedding cache and metrics cleared."
     )
 
 
 def get_embedding_cache_stats():
-    """Return basic cache statistics."""
+    """
+    Return cache size, lookup metrics, hit rate,
+    generation count, eviction count, and API time.
+    """
 
     with _embedding_cache_lock:
+
+        hits = _embedding_cache_metrics["hits"]
+        misses = _embedding_cache_metrics["misses"]
+
+        total_lookups = hits + misses
+
+        hit_rate = (
+            hits / total_lookups * 100
+            if total_lookups
+            else 0.0
+        )
 
         return {
             "entries": len(_embedding_cache),
             "maximum_entries": EMBEDDING_CACHE_MAX_SIZE,
+            "hits": hits,
+            "misses": misses,
+            "hit_rate": round(hit_rate, 2),
+            "generated_embeddings": (
+                _embedding_cache_metrics[
+                    "generated_embeddings"
+                ]
+            ),
+            "evictions": (
+                _embedding_cache_metrics["evictions"]
+            ),
+            "generation_time_seconds": round(
+                _embedding_cache_metrics[
+                    "generation_time_seconds"
+                ],
+                6,
+            ),
         }
 
 
